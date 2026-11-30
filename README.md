@@ -17,7 +17,7 @@ Requires Java 17+. Built against Spring Boot 4.2 (Jackson 3.1, Kotlin 2.4).
 <dependency>
   <groupId>dev.novafile</groupId>
   <artifactId>novafile-spring-boot-starter</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
 </dependency>
 ```
 
@@ -138,7 +138,8 @@ NovaLines.read(text, schema.positional())          // positional mode (§4.12) n
 
 ## Not yet supported
 
-- Templates (§9), positional documents outside streams (§4.12), schema catalogs (§6.9) and imports other than the bundled `std`, schemas as data (§6.8), diffs (§7.6, optional) and result envelopes (§8.2).
+- Templates (§9), positional documents outside streams (§4.12), `---` multi-document text streams (§4.11), schema catalogs (§6.9) and imports other than the bundled `std`, schemas as data (§6.8), diffs (§7.6, optional) and result envelopes (§8.2).
+- Record streams: the `tree:` root after `@end` is kept but not verified, and shared dictionaries (`SHARED_DICT`), `!index` and `!locator` frames are not handled.
 - Document-preserving editing: comments and spellings are not kept.
 - Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
 - On JDK 17 and 18, `Double.toString` is not always the shortest round-trip spelling, so canonical text of some floats can differ from the reference (the value is the same).

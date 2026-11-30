@@ -91,9 +91,18 @@ class NovaBodyCodec @JvmOverloads constructor(
 
     fun writeFrame(value: Any?, type: JavaType?): ByteArray = mapper.writeValueAsFrame(value, type = type)
 
+    /**
+     * Resolve against the schema the target declares: on the class itself, or, for a collection or array, on its
+     * element class, record by record with index paths.
+     */
     private fun bind(doc: NovaDocument, type: JavaType): Any {
         val declared = ClasspathSchemas.of(type.rawClass)
-        val value = declared?.let { (schema, def) -> schema.resolve(doc, def) } ?: doc.value
+        val element = type.contentType?.takeIf { (type.isCollectionLikeType || type.isArrayType) && ClasspathSchemas.of(it.rawClass) != null }
+        val value = when {
+            declared != null -> declared.let { (schema, def) -> schema.resolve(doc, def) }
+            element != null && doc.value is ListValue -> ListValue((doc.value as ListValue).items.mapIndexed { i, r -> record(r, element, i.toLong()) })
+            else -> doc.value
+        }
         return mapper.fromValue(value, type)
     }
 

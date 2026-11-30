@@ -53,6 +53,10 @@ object NovaText {
     @JvmStatic
     fun parseFlowPrefix(text: String): Pair<Value, Int> = TextParser(text).flowPrefix()
 
+    /** One flow value starting at offset [start] of [text], and the offset just past it. Throws [NovaException]. */
+    @JvmStatic
+    fun parseFlowAt(text: String, start: Int): Pair<Value, Int> = TextParser(text, start).flowPrefix()
+
     /** The single-line flow form of [value] (§4.7). */
     @JvmStatic
     fun flow(value: Value): String = StringBuilder().also { writeFlow(it, value, ", ") }.toString()

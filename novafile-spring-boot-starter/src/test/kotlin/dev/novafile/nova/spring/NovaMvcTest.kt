@@ -43,6 +43,9 @@ class DeploymentController {
     @PostMapping("/checked")
     fun checked(@RequestBody d: CheckedDeployment): CheckedDeployment = d
 
+    @PostMapping("/checked/batch")
+    fun checkedBatch(@RequestBody ds: List<CheckedDeployment>): List<CheckedDeployment> = ds
+
     @PostMapping("/ports")
     fun echoPorts(@RequestBody ps: List<Port>): List<Port> = ps
 }
@@ -177,6 +180,18 @@ class NovaMvcTest {
             contentType = NovaMediaTypes.LINES
             content = "{id: auth, port: 8080}\n{id: [\n"
         }.andExpect { status { isBadRequest() } }
+    }
+
+    @Test
+    fun `a schema on the element class applies to every element of a list`() {
+        mvc.post("/checked/batch") {
+            contentType = NovaMediaTypes.TEXT
+            accept = MediaType.APPLICATION_JSON
+            content = "- {service_name: auth, replicas: 2, deployed_at: 2026-11-17T16:00:00Z}\n- {service_name: api, replicas: 50, deployed_at: 2026-11-17T16:00:00Z}"
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.issues[0].path") { value("[1].replicas") }
+        }
     }
 
     @Test

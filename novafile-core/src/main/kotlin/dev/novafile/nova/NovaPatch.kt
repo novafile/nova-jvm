@@ -281,11 +281,11 @@ object NovaPatch {
         }
 
         private fun flow(): Value = try {
-            val (v, n) = NovaText.parseFlowPrefix(src.substring(pos))
-            pos += n
+            val (v, end) = NovaText.parseFlowAt(src, pos)
+            pos = end
             v
         } catch (e: NovaException) {
-            fail(pos + maxOf(e.offset, 0), e.reason)
+            fail(maxOf(e.offset, pos), e.reason)
         }
 
         fun parse(): NovaPatchDocument {
@@ -339,18 +339,17 @@ object NovaPatch {
                 val sigil = peek()?.takeIf { it in "=+-?" && src.getOrNull(pos + 1) == ' ' }
                 if (sigil != null) pos += 2
                 skipInlineWs()
-                val rest = src.substring(pos)
-                val (path, n) = if (rest.startsWith(".") && (rest.length == 1 || rest[1] in ": \t\r\n#")) {
-                    NovaPath.ROOT to 1
+                val (path, end) = if (src.startsWith(".", pos) && (pos + 1 == src.length || src[pos + 1] in ": \t\r\n#")) {
+                    NovaPath.ROOT to pos + 1
                 } else {
                     try {
-                        NovaPath.parsePrefix(rest, 0)
+                        NovaPath.parseAt(src, pos, 0)
                     } catch (e: IllegalArgumentException) {
                         fail(pos, e.message ?: "invalid path")
                     }
                 }
                 if (!path.isSingular) fail(pos, "patch paths may not use `[*]` or projections")
-                pos += n
+                pos = end
                 skipInlineWs()
                 val value = if (peek() == ':') {
                     pos++

@@ -31,4 +31,29 @@ class LimitsTest {
         NovaText.parse("a: @decimal(\"1${"0".repeat(2_000_000)}\")")
         NovaText.parse("a: 1.${"0".repeat(2_000_000)}1")
     }
+
+    @Test
+    fun `long patches parse in linear time`() = fast {
+        val ops = (0 until 50_000).joinToString("\n") { "= f$it: [1, 2, 3]" }
+        assertEquals(50_000, NovaPatch.parse("@patch\n$ops").ops.size)
+    }
+
+    @Test
+    fun `long paths parse in linear time`() = fast {
+        val path = (0 until 100_000).joinToString(".") { "f$it" }
+        assertEquals(100_000, NovaPath.parse(path).segments.size)
+        val selectors = "a" + "[0]".repeat(100_000)
+        assertEquals(100_001, NovaPath.parse(selectors).segments.size)
+    }
+
+    @Test
+    fun `streams of bogus frame headers recover in linear time`() = fast {
+        // Each bogus header claims a CRC'd payload reaching to the end of the input.
+        val n = 20_000
+        val bytes = java.io.ByteArrayOutputStream()
+        repeat(n) { bytes.write(byteArrayOf(0x4E, 0x4F, 0x56, 0x41, 1, 0x04, 0xC0.toByte(), 0x84.toByte(), 0x3D)) } // 1,000,000-byte payloads
+        bytes.write(ByteArray(1_100_000))
+        val results = NovaBinary.readFrames(bytes.toByteArray()).toList()
+        assertEquals(n, results.count { it.error != null && it.offset % 9 == 0 && it.offset < n * 9 })
+    }
 }

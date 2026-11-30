@@ -168,10 +168,28 @@ class NovaLinesDecoder(private val codec: NovaBodyCodec) : org.springframework.c
             }
         }
 
-    override fun decodeToMono(input: Publisher<DataBuffer>, elementType: ResolvableType, mimeType: MimeType?, hints: MutableMap<String, Any>?): Mono<Any> {
-        val element = elementType.asCollection().getGeneric(0).takeIf { it != ResolvableType.NONE } ?: elementType.componentType
-        return decode(input, element, mimeType, hints).collectList().map { codec.mapper.fromValue<Any>(codec.mapper.toValue(it), codec.mapper.constructType(elementType.type)) }
-    }
+    /**
+     * A collection target is read whole, bounded by the size limit (`DataBufferLimitException`, HTTP 413); only a
+     * `Flux` target streams, bounded per line.
+     */
+    override fun decodeToMono(input: Publisher<DataBuffer>, elementType: ResolvableType, mimeType: MimeType?, hints: MutableMap<String, Any>?): Mono<Any> =
+        DataBufferUtils.join(input, codec.maxBodySize.toInt()).map { buffer ->
+            val bytes = ByteArray(buffer.readableByteCount())
+            buffer.read(bytes)
+            DataBufferUtils.release(buffer)
+            val type = codec.mapper.constructType(elementType.type)
+            try {
+                codec.readLines(bytes, mimeType?.charset ?: Charsets.UTF_8, type)
+            } catch (e: NovaException) {
+                throw DecodingException("Invalid NOVA Lines: ${e.message}", e)
+            } catch (e: IllegalArgumentException) {
+                throw DecodingException("Invalid NOVA Lines: ${e.message}", e)
+            } catch (e: SchemaViolationException) {
+                throw NovaReactiveSchemaViolationException(e.issues, e)
+            } catch (e: JacksonException) {
+                throw DecodingException("NOVA Lines do not match ${type.typeName}: ${e.originalMessage}", e)
+            }
+        }
 }
 
 /**

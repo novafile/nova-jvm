@@ -44,4 +44,16 @@ class CoreTest {
         f[f.size - 6] = (f[f.size - 6] + 1).toByte()
         assertThrows<NovaException> { NovaBinary.readFrame(f) }
     }
+
+    @Test
+    fun `range CRCs equal plain CRC-32`() {
+        val buf = ByteArray(5_000).also { java.util.Random(7).nextBytes(it) }
+        val ranges = Crc32Ranges(buf)
+        val rnd = java.util.Random(11)
+        repeat(2_000) {
+            val a = rnd.nextInt(buf.size + 1)
+            val b = a + rnd.nextInt(buf.size - a + 1)
+            assertEquals(java.util.zip.CRC32().apply { update(buf, a, b - a) }.value, ranges.range(a, b), "[$a, $b)")
+        }
+    }
 }

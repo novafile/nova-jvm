@@ -10,8 +10,8 @@ data class NovaDocument(val directives: List<Directive>, val value: Value)
  * Recursive-descent parser for NOVA data documents (spec §4), ported from the reference
  * implementation's `novafile-text` parser without template support. Positions are UTF-16 indices.
  */
-internal class TextParser(private val src: String) {
-    private var pos = 0
+internal class TextParser(private val src: String, start: Int = 0) {
+    private var pos = start
     private var depth = 0
     private var bracketDepth = 0
 
@@ -268,10 +268,10 @@ internal class TextParser(private val src: String) {
         return cols
     }
 
-    /** One flow value at the start of the source, and the number of characters it took. */
+    /** One flow value at the parser's start, and the offset just past it. */
     fun flowPrefix(): Pair<Value, Int> = flow() to pos
 
-    /** One quoted string at the start of the source, and the number of characters it took. */
+    /** One quoted string at the parser's start, and the offset just past it. */
     fun quotedPrefix(): Pair<String, Int> = quoted() to pos
 
     fun flow(): Value = nested {

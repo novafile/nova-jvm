@@ -129,14 +129,17 @@ object NovaBinary {
     @JvmOverloads
     fun readFrames(bytes: ByteArray, recover: Boolean = true): Sequence<FrameResult> = sequence {
         var at = 0
+        // After the first error, checksums come from prefix CRCs, so resyncing stays linear in the input.
+        var ranges: Crc32Ranges? = null
         while (at < bytes.size) {
             try {
-                val (frame, end) = decodeFrame(bytes, at)
+                val (frame, end) = decodeFrame(bytes, at, ranges)
                 yield(FrameResult(at, frame, null))
                 at = end
             } catch (e: NovaException) {
                 yield(FrameResult(at, null, e))
                 if (!recover) return@sequence
+                if (ranges == null) ranges = Crc32Ranges(bytes)
                 var next = at + 1
                 while (next <= bytes.size - 4 && !(bytes[next] == MAGIC[0] && bytes[next + 1] == MAGIC[1] && bytes[next + 2] == MAGIC[2] && bytes[next + 3] == MAGIC[3])) next++
                 at = if (next <= bytes.size - 4) next else bytes.size
@@ -145,7 +148,7 @@ object NovaBinary {
     }
 
     /** Decode the frame starting at [at]; returns it and the offset just past it. */
-    private fun decodeFrame(bytes: ByteArray, at: Int): Pair<NovaFrame, Int> {
+    private fun decodeFrame(bytes: ByteArray, at: Int, ranges: Crc32Ranges? = null): Pair<NovaFrame, Int> {
         val n = bytes.size - at
         if (n < 6) throw NovaException(if (n >= 4 && !matchesMagic(bytes, at)) "bad magic" else "truncated frame", offset = at)
         if (!matchesMagic(bytes, at)) throw NovaException("not a NOVA frame (bad magic)", offset = at)
@@ -162,7 +165,7 @@ object NovaBinary {
         if (flags and FLAG_CRC32 != 0) {
             if (end + 4 > bytes.size) throw NovaException("truncated frame", offset = end)
             val stored = (0 until 4).fold(0L) { acc, i -> (acc shl 8) or (bytes[end + i].toLong() and 0xFF) }
-            val actual = CRC32().apply { update(bytes, start, len) }.value
+            val actual = ranges?.range(start, end) ?: CRC32().apply { update(bytes, start, len) }.value
             if (stored != actual) throw NovaException("CRC mismatch: expected %08x, got %08x".format(java.util.Locale.ROOT, stored, actual), offset = at)
         }
         val payload = Decoder(bytes, start, start + len)

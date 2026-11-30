@@ -107,6 +107,14 @@ class NovaWebFluxTest {
                 .retrieve().bodyToMono(String::class.java).block()
         }
         assertEquals(413, big.statusCode.value())
+
+        // A collection target reads the whole body, so NOVA Lines are bounded by the size limit too.
+        val manyLines = assertThrowsStatus {
+            client.post().uri("/ports").contentType(NovaMediaTypes.LINES)
+                .bodyValue((0 until 100).joinToString("\n") { "{id: service-$it, port: $it}" })
+                .retrieve().bodyToMono(String::class.java).block()
+        }
+        assertEquals(413, manyLines.statusCode.value())
     }
 
     private fun assertThrowsStatus(f: () -> Unit): WebClientResponseException =

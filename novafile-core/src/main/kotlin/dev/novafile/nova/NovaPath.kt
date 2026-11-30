@@ -150,17 +150,20 @@ data class NovaPath(val segments: List<Segment>) {
         }
 
         /** A path at the start of [s], and how many characters it took. */
-        internal fun parsePrefix(s: String, depth: Int): Pair<NovaPath, Int> {
+        internal fun parsePrefix(s: String, depth: Int): Pair<NovaPath, Int> = parseAt(s, 0, depth)
+
+        /** A path starting at offset [start] of [s], and the offset just past it; no copies of the rest of [s]. */
+        internal fun parseAt(s: String, start: Int, depth: Int): Pair<NovaPath, Int> {
             require(depth <= MAX_DEPTH) { "filters nest deeper than $MAX_DEPTH levels" }
-            var i = 0
+            var i = start
             val segs = ArrayList<Segment>()
             var first = true
             while (true) {
                 val c = s.getOrNull(i)
                 when {
                     c == '[' -> {
-                        val (seg, n) = selector(s.substring(i + 1), depth)
-                        i += 1 + n
+                        val (seg, end) = selector(s, i + 1, depth)
+                        i = end
                         segs.add(seg)
                     }
                     c == '.' && !first -> {
@@ -170,8 +173,8 @@ data class NovaPath(val segments: List<Segment>) {
                             val fields = ArrayList<String>()
                             while (true) {
                                 while (s.getOrNull(i) == ' ') i++
-                                val (name, n) = name(s.substring(i))
-                                i += n
+                                val (name, end) = name(s, i)
+                                i = end
                                 fields.add(name)
                                 while (s.getOrNull(i) == ' ') i++
                                 when (s.getOrNull(i)) {
@@ -185,14 +188,14 @@ data class NovaPath(val segments: List<Segment>) {
                             }
                             segs.add(Segment.Project(fields))
                         } else {
-                            val (name, n) = name(s.substring(i))
-                            i += n
+                            val (name, end) = name(s, i)
+                            i = end
                             segs.add(Segment.Field(name))
                         }
                     }
                     first && c != null && (Scalars.isIdentStart(c) || c == '"') -> {
-                        val (name, n) = name(s.substring(i))
-                        i += n
+                        val (name, end) = name(s, i)
+                        i = end
                         segs.add(Segment.Field(name))
                     }
                     else -> break
@@ -204,75 +207,76 @@ data class NovaPath(val segments: List<Segment>) {
             return NovaPath(segs) to i
         }
 
-        private fun name(s: String): Pair<String, Int> = when {
-            s.startsWith("\"") -> try {
-                TextParser(s).quotedPrefix()
+        private fun name(s: String, at: Int): Pair<String, Int> = when {
+            s.getOrNull(at) == '"' -> try {
+                TextParser(s, at).quotedPrefix()
             } catch (e: NovaException) {
                 throw IllegalArgumentException(e.reason)
             }
-            s.isNotEmpty() && Scalars.isIdentStart(s[0]) -> {
-                val n = s.takeWhile(Scalars::isIdentChar).length
-                s.substring(0, n) to n
+            s.getOrNull(at)?.let(Scalars::isIdentStart) == true -> {
+                var j = at
+                while (s.getOrNull(j)?.let(Scalars::isIdentChar) == true) j++
+                s.substring(at, j) to j
             }
-            else -> throw IllegalArgumentException("expected a field name at \"${s.take(12)}\"")
+            else -> throw IllegalArgumentException("expected a field name at \"${s.substring(at, minOf(s.length, at + 12))}\"")
         }
 
-        private fun flowAt(s: String): Pair<Value, Int> = try {
-            TextParser(s).flowPrefix()
+        private fun flowAt(s: String, at: Int): Pair<Value, Int> = try {
+            TextParser(s, at).flowPrefix()
         } catch (e: NovaException) {
             throw IllegalArgumentException(e.reason)
         }
 
-        /** The selector after `[`, through its `]`. */
-        private fun selector(s: String, depth: Int): Pair<Segment, Int> {
+        /** The selector starting at [at] (just after `[`), through its `]`; returns the offset past it. */
+        private fun selector(s: String, at: Int, depth: Int): Pair<Segment, Int> {
             fun close(from: Int): Int {
                 var j = from
                 while (s.getOrNull(j) == ' ') j++
                 require(s.getOrNull(j) == ']') { "expected `]` to close selector" }
                 return j + 1
             }
-            if (s.startsWith("*")) return Segment.All to close(1)
-            if (s.startsWith("?")) {
-                var j = 1
+            if (s.getOrNull(at) == '*') return Segment.All to close(at + 1)
+            if (s.getOrNull(at) == '?') {
+                var j = at + 1
                 val negated = s.getOrNull(j) == '!'
                 if (negated) j++
                 while (s.getOrNull(j) == ' ') j++
-                val (lhs, n) = parsePrefix(s.substring(j), depth + 1)
+                val (lhs, end) = parseAt(s, j, depth + 1)
                 require(!lhs.isRoot && lhs.isSingular) { "a filter needs a field path, e.g. [?replicas>3]" }
-                j += n
+                j = end
                 while (s.getOrNull(j) == ' ') j++
-                val rest = s.substring(j)
-                if (rest.startsWith("]")) return Segment.Filter(lhs, if (negated) CmpOp.ABSENT else CmpOp.EXISTS, NullValue) to close(j)
+                if (s.getOrNull(j) == ']') return Segment.Filter(lhs, if (negated) CmpOp.ABSENT else CmpOp.EXISTS, NullValue) to close(j)
                 require(!negated) { "`[?!path]` tests absence and takes no comparison" }
-                if (rest.startsWith("in") && rest.getOrNull(2).let { it == ' ' || it == '[' }) {
+                if (s.startsWith("in", j) && s.getOrNull(j + 2).let { it == ' ' || it == '[' }) {
                     var k = j + 2
                     while (s.getOrNull(k) == ' ') k++
-                    val (v, m) = flowAt(s.substring(k))
+                    val (v, vend) = flowAt(s, k)
                     require(v is ListValue) { "`in` needs a list, e.g. [?tier in [web, api]]" }
-                    return Segment.Filter(lhs, CmpOp.IN, v) to close(k + m)
+                    return Segment.Filter(lhs, CmpOp.IN, v) to close(vend)
                 }
                 val (op, len) = listOf("!=" to CmpOp.NE, "<=" to CmpOp.LE, ">=" to CmpOp.GE, "==" to CmpOp.EQ, "=" to CmpOp.EQ, "<" to CmpOp.LT, ">" to CmpOp.GT)
-                    .firstOrNull { rest.startsWith(it.first) }?.let { it.second to it.first.length }
+                    .firstOrNull { s.startsWith(it.first, j) }?.let { it.second to it.first.length }
                     ?: throw IllegalArgumentException("expected a comparison operator (= != < <= > >= in) in filter")
                 j += len
                 while (s.getOrNull(j) == ' ') j++
-                val (v, m) = flowAt(s.substring(j))
-                return Segment.Filter(lhs, op, v) to close(j + m)
+                val (v, vend) = flowAt(s, j)
+                return Segment.Filter(lhs, op, v) to close(vend)
             }
-            if (s.isNotEmpty() && Scalars.isIdentStart(s[0])) {
-                val n = s.takeWhile(Scalars::isIdentChar).length
+            if (s.getOrNull(at)?.let(Scalars::isIdentStart) == true) {
+                var n = at
+                while (s.getOrNull(n)?.let(Scalars::isIdentChar) == true) n++
                 var j = n
                 while (s.getOrNull(j) == ' ') j++
                 if (s.getOrNull(j) == '=') {
                     j++
                     while (s.getOrNull(j) == ' ') j++
-                    val (v, m) = flowAt(s.substring(j))
-                    return Segment.Match(s.substring(0, n), v) to close(j + m)
+                    val (v, vend) = flowAt(s, j)
+                    return Segment.Match(s.substring(at, n), v) to close(vend)
                 }
             }
-            val (v, m) = flowAt(s)
+            val (v, vend) = flowAt(s, at)
             val seg = if (v is IntValue && v.value.bitLength() < 64) Segment.Index(v.value.toLong()) else Segment.Key(v)
-            return seg to close(m)
+            return seg to close(vend)
         }
 
         /** One singular step from [cur]; [here] is the path up to [cur], [upto] includes the step. */
