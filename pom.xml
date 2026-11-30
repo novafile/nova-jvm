@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd"
+         child.project.url.inherit.append.path="false">
   <modelVersion>4.0.0</modelVersion>
 
   <groupId>dev.novafile</groupId>
@@ -11,7 +12,7 @@
 
   <name>NOVA for the JVM</name>
   <description>NOVA (Notation for Objects, Values &amp; Agents) for Kotlin and Java: value model, text and binary representations, Jackson and Spring Boot integration.</description>
-  <url>https://novafile.dev/</url>
+  <url>https://github.com/novafile/nova-jvm</url>
 
   <licenses>
     <license>
@@ -23,6 +24,26 @@
       <url>https://www.mozilla.org/MPL/2.0/</url>
     </license>
   </licenses>
+
+  <developers>
+    <developer>
+      <name>Markus Mayer</name>
+      <url>https://github.com/sunsided</url>
+    </developer>
+  </developers>
+
+  <scm child.scm.connection.inherit.append.path="false"
+       child.scm.developerConnection.inherit.append.path="false"
+       child.scm.url.inherit.append.path="false">
+    <connection>scm:git:https://github.com/novafile/nova-jvm.git</connection>
+    <developerConnection>scm:git:git@github.com:novafile/nova-jvm.git</developerConnection>
+    <url>https://github.com/novafile/nova-jvm</url>
+  </scm>
+
+  <issueManagement>
+    <system>GitHub</system>
+    <url>https://github.com/novafile/nova-jvm/issues</url>
+  </issueManagement>
 
   <modules>
     <module>novafile-core</module>
@@ -109,4 +130,68 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!--
+      Maven Central release: sources and javadoc (Dokka) jars, signatures, upload.
+      Signing reads the key from MAVEN_GPG_KEY and its passphrase from MAVEN_GPG_PASSPHRASE;
+      the upload uses the `central` server credentials from settings.xml.
+    -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.4.0</version>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <goals><goal>jar-no-fork</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.jetbrains.dokka</groupId>
+            <artifactId>dokka-maven-plugin</artifactId>
+            <version>2.3.0</version>
+            <executions>
+              <execution>
+                <id>attach-javadoc</id>
+                <phase>package</phase>
+                <goals><goal>javadocJar</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.8</version>
+            <configuration>
+              <signer>bc</signer>
+            </configuration>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals><goal>sign</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>
