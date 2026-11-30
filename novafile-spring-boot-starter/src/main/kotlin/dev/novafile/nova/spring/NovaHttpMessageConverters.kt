@@ -12,6 +12,7 @@ import org.springframework.http.MediaType
 import org.springframework.http.converter.AbstractGenericHttpMessageConverter
 import org.springframework.http.converter.HttpMessageNotReadableException
 import org.springframework.http.converter.HttpMessageNotWritableException
+import org.springframework.web.server.PayloadTooLargeException
 import tools.jackson.core.JacksonException
 import java.lang.reflect.Type
 import java.nio.charset.Charset
@@ -28,9 +29,23 @@ object NovaMediaTypes {
     @JvmField val FRAME: MediaType = MediaType("application", "vnd.nova+binary")
 }
 
-/** Shared binding for both converters: resolves generic types and maps failures to Spring's exceptions. */
-abstract class AbstractNovaHttpMessageConverter(protected val mapper: NovaMapper, vararg types: MediaType) :
-    AbstractGenericHttpMessageConverter<Any>(*types) {
+/** The default body size limit of the NOVA converters: 10 MiB. */
+const val DEFAULT_MAX_BODY_SIZE: Long = 10L * 1024 * 1024
+
+/**
+ * Shared binding for both converters: resolves generic types, bounds the body size and maps failures to
+ * Spring's exceptions. A body longer than [maxBodySize] bytes is refused with [PayloadTooLargeException]
+ * (HTTP 413 in Spring MVC) before it is parsed.
+ */
+abstract class AbstractNovaHttpMessageConverter(
+    protected val mapper: NovaMapper,
+    protected val maxBodySize: Long,
+    vararg types: MediaType,
+) : AbstractGenericHttpMessageConverter<Any>(*types) {
+
+    init {
+        require(maxBodySize in 0 until Int.MAX_VALUE) { "maxBodySize must be between 0 and ${Int.MAX_VALUE - 1} bytes" }
+    }
 
     override fun supports(clazz: Class<*>) = true
 
@@ -38,7 +53,11 @@ abstract class AbstractNovaHttpMessageConverter(protected val mapper: NovaMapper
 
     override fun read(type: Type, contextClass: Class<*>?, input: HttpInputMessage): Any {
         val javaType = mapper.constructType(GenericTypeResolver.resolveType(type, contextClass))
-        val body = input.body.readAllBytes()
+        // One byte past the limit tells a body that is too long from one that fits exactly.
+        val body = input.body.readNBytes(maxBodySize.toInt() + 1)
+        if (body.size > maxBodySize) {
+            throw PayloadTooLargeException(IllegalStateException("NOVA body exceeds $maxBodySize bytes"))
+        }
         return try {
             decode(body, input.headers.contentType?.charset ?: Charsets.UTF_8, javaType)
         } catch (e: NovaException) {
@@ -63,8 +82,11 @@ abstract class AbstractNovaHttpMessageConverter(protected val mapper: NovaMapper
 }
 
 /** Reads and writes NOVA text as `application/nova` and `application/…+nova` vendor types. */
-class NovaHttpMessageConverter @JvmOverloads constructor(mapper: NovaMapper, private val profile: Profile = Profile.HUMAN) :
-    AbstractNovaHttpMessageConverter(mapper, NovaMediaTypes.TEXT, NovaMediaTypes.TEXT_SUFFIXED) {
+class NovaHttpMessageConverter @JvmOverloads constructor(
+    mapper: NovaMapper,
+    private val profile: Profile = Profile.HUMAN,
+    maxBodySize: Long = DEFAULT_MAX_BODY_SIZE,
+) : AbstractNovaHttpMessageConverter(mapper, maxBodySize, NovaMediaTypes.TEXT, NovaMediaTypes.TEXT_SUFFIXED) {
 
     override fun decode(body: ByteArray, charset: Charset, type: tools.jackson.databind.JavaType): Any =
         mapper.fromValue(NovaText.parse(strictDecode(body, charset)), type)
@@ -84,7 +106,8 @@ class NovaHttpMessageConverter @JvmOverloads constructor(mapper: NovaMapper, pri
 }
 
 /** Reads and writes NOVA binary frames as `application/vnd.nova+binary`; frames are written compact with a CRC-32. */
-class NovaFrameHttpMessageConverter(mapper: NovaMapper) : AbstractNovaHttpMessageConverter(mapper, NovaMediaTypes.FRAME) {
+class NovaFrameHttpMessageConverter @JvmOverloads constructor(mapper: NovaMapper, maxBodySize: Long = DEFAULT_MAX_BODY_SIZE) :
+    AbstractNovaHttpMessageConverter(mapper, maxBodySize, NovaMediaTypes.FRAME) {
     override fun decode(body: ByteArray, charset: Charset, type: tools.jackson.databind.JavaType): Any =
         mapper.fromValue(NovaBinary.readFrame(body).value, type)
 

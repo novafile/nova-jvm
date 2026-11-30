@@ -29,9 +29,17 @@ class TestApp
 class DeploymentController {
     @PostMapping("/deployments")
     fun echo(@RequestBody d: Deployment): Deployment = d.copy(replicas = d.replicas + 1)
+
+    @PostMapping("/deployments/batch")
+    fun echoAll(@RequestBody ds: List<Deployment>): List<Deployment> = ds
+
+    @PostMapping("/ports")
+    fun echoPorts(@RequestBody ps: List<Port>): List<Port> = ps
 }
 
-@SpringBootTest(properties = ["spring.jackson.property-naming-strategy=SNAKE_CASE"])
+data class Port(val id: String, val port: Int)
+
+@SpringBootTest(properties = ["spring.jackson.property-naming-strategy=SNAKE_CASE", "nova.max-body-size=1KB"])
 @AutoConfigureMockMvc
 class NovaMvcTest {
     @Autowired
@@ -106,6 +114,19 @@ class NovaMvcTest {
             contentType = NovaMediaTypes.TEXT
             content = byteArrayOf('a'.code.toByte(), ':'.code.toByte(), ' '.code.toByte(), 0xC3.toByte())
         }.andExpect { status { isBadRequest() } }
+    }
+
+    @Test
+    fun `bodies beyond nova_max-body-size are refused with 413`() {
+        val padding = "# " + "x".repeat(1100) + "\n"
+        mvc.post("/deployments") {
+            contentType = NovaMediaTypes.TEXT
+            content = padding + body
+        }.andExpect { status { isPayloadTooLarge() } }
+        mvc.post("/deployments") {
+            contentType = NovaMediaTypes.FRAME
+            content = NovaBinary.writeFrame(NovaText.parse(body.replace("auth", "a".repeat(1100))))
+        }.andExpect { status { isPayloadTooLarge() } }
     }
 
     @Test

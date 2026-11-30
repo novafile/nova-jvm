@@ -20,11 +20,11 @@ Requires Java 17+. Built against Spring Boot 4.2 (Jackson 3.1, Kotlin 2.4).
 </dependency>
 ```
 
-Controllers then read and write NOVA without changes:
+Controllers then read and write NOVA without changes, and so do clients built from the application's `RestClient.Builder`:
 
 | Media type | Representation |
 | --- | --- |
-| `application/nova`, `application/*+nova` | NOVA text, `human` profile, UTF-8 |
+| `application/nova`, `application/*+nova` | NOVA text, UTF-8 |
 | `application/vnd.nova+binary` | NOVA binary frame, compact encoding with CRC-32 |
 
 The specification does not register media types yet; these are the ones this package uses (`NovaMediaTypes`).
@@ -32,6 +32,11 @@ The specification does not register media types yet; these are the ones this pac
 The converters are appended after Spring's defaults, so JSON stays the response format for clients that send no `Accept` header or accept anything. A client gets NOVA when it asks for it (`Accept: application/nova`), and a request body is read as NOVA when its `Content-Type` says so.
 
 The `NovaMapper` bean is derived from the application's Jackson `JsonMapper`, so `spring.jackson.*` settings, naming strategies and registered modules apply to NOVA as well.
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `nova.profile` | `human` | Layout of NOVA text that is written: `human`, `compact` (lists of records with scalar fields as tables, for LLMs) or `canonical` |
+| `nova.max-body-size` | `10MB` | Largest NOVA body that is read, in requests and in client responses. Longer bodies are refused before parsing: HTTP 413 on the server, a `PayloadTooLargeException` in clients |
 
 ## Jackson
 
@@ -82,7 +87,7 @@ NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 
 - Schemas (§6), queries and patches (§7), templates (§9), text and binary streams (§4.11, §5.5) and the positional profile (§4.12).
 - Document-preserving editing: comments and spellings are not kept.
-- Spring WebFlux, and auto-configuration of `RestClient` / `RestTemplate` converters (register `NovaHttpMessageConverter` yourself).
+- Spring WebFlux. `RestTemplate` is untested; if its builder does not pick the converters up, register `NovaHttpMessageConverter` yourself.
 - Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
 - On JDK 17 and 18, `Double.toString` is not always the shortest round-trip spelling, so canonical text of some floats can differ from the reference (the value is the same).
 
