@@ -101,7 +101,7 @@ object Scalars {
     internal fun typedLiteral(name: String, arg: String): Value = when (name) {
         "timestamp" -> TimestampValue(parseTimestamp(arg))
         "duration" -> DurationValue(parseDuration(arg))
-        "decimal" -> DecimalValue(parseDecimal(arg))
+        "decimal" -> parseDecimal(arg)
         "rational" -> RationalValue(Rational.parse(arg))
         "bytes" -> BytesValue(parseBase64(arg))
         "float" -> FloatValue(
@@ -340,7 +340,7 @@ object Scalars {
 
     /** `-?D+(.D+)?([eE][+-]?D+)?`, normalized (§2.3, §4.8). */
     @JvmStatic
-    fun parseDecimal(s: String): BigDecimal {
+    fun parseDecimal(s: String): DecimalValue {
         val m = DECIMAL.matchEntire(s) ?: throw IllegalArgumentException("invalid decimal literal \"${brief(s)}\"")
         // Build from the significant digits only, so long runs of zeros stay cheap and long coefficients fail fast.
         val neg = s.startsWith("-")
@@ -348,7 +348,7 @@ object Scalars {
         val frac = m.groupValues[1].removePrefix(".")
         val all = intPart + frac
         val sig = all.trimStart('0').trimEnd('0')
-        if (sig.isEmpty()) return BigDecimal.ZERO
+        if (sig.isEmpty()) return DecimalValue(BigInteger.ZERO, 0)
         require(sig.length <= 39) { "decimal ${brief(s)} exceeds 38 significant digits" }
         val expText = m.groupValues[2].drop(1).removePrefix("+")
         val e = if (expText.isEmpty()) 0L else expText.trimStart('-').trimStart('0').let { d ->
@@ -357,17 +357,16 @@ object Scalars {
         }
         val trailing = all.length - all.trimEnd('0').length
         val exp = e - frac.length + trailing
-        require(exp in Int.MIN_VALUE + 1..Int.MAX_VALUE) { "decimal exponent out of range" }
-        return normalizeDecimal(BigDecimal(BigInteger(if (neg) "-$sig" else sig), (-exp).toInt()))
+        require(exp in Int.MIN_VALUE..Int.MAX_VALUE) { "decimal exponent out of range" }
+        return DecimalValue(BigInteger(if (neg) "-$sig" else sig), exp.toInt())
     }
 
     /** Positional when `0 ≤ e ≤ 6`, or `e < 0` with at most five zeros after the point; otherwise `<c>e<e>`. */
     @JvmStatic
-    fun decimalText(value: BigDecimal): String {
-        val d = normalizeDecimal(value)
-        val sign = if (d.signum() < 0) "-" else ""
-        val digits = d.unscaledValue().abs().toString()
-        val exp = -d.scale().toLong()
+    fun decimalText(d: DecimalValue): String {
+        val sign = if (d.coefficient.signum() < 0) "-" else ""
+        val digits = d.coefficient.abs().toString()
+        val exp = d.exponent.toLong()
         val n = digits.length.toLong()
         return when {
             exp in 0..6 -> sign + digits + "0".repeat(exp.toInt())

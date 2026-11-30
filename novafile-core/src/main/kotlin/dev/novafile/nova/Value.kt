@@ -44,13 +44,46 @@ class IntValue(value: BigInteger) : Value {
 /** An IEEE 754 binary64 float, including the infinities and NaN. */
 data class FloatValue(val value: Double) : Value
 
-/** An exact decimal, normalized: no trailing zeros in the coefficient, zero is `0 × 10^0` (§2.3). */
-class DecimalValue(value: BigDecimal) : Value {
-    val value: BigDecimal = normalizeDecimal(value)
+/**
+ * An exact decimal `coefficient × 10^exponent` (§2.3), normalized: no trailing zeros in the coefficient,
+ * zero is `0 × 10^0`. The coefficient fits a signed 128-bit integer and the exponent a 32-bit one.
+ */
+class DecimalValue(coefficient: BigInteger, exponent: Int) : Value {
+    val coefficient: BigInteger
+    val exponent: Int
 
-    override fun equals(other: Any?) = other is DecimalValue && other.value == value
-    override fun hashCode() = value.hashCode()
-    override fun toString() = "DecimalValue(${Scalars.decimalText(value)})"
+    init {
+        var c = checkDecimalCoefficient(coefficient)
+        var e = exponent.toLong()
+        if (c.signum() == 0) {
+            e = 0
+        } else {
+            while (c.mod(BigInteger.TEN).signum() == 0) {
+                c /= BigInteger.TEN
+                e++
+            }
+        }
+        require(e <= Int.MAX_VALUE) { "decimal exponent out of range" }
+        this.coefficient = c
+        this.exponent = e.toInt()
+    }
+
+    /** From a `BigDecimal`; its scale is not part of the value, so `1.50` and `1.5` are equal. */
+    constructor(value: BigDecimal) : this(value.stripTrailingZeros().unscaledValue(), negateScale(value.stripTrailingZeros()))
+
+    /**
+     * The value as a `BigDecimal`. Throws [ArithmeticException] for the exponent −2^31, whose scale
+     * 2^31 a `BigDecimal` cannot hold.
+     */
+    val value: BigDecimal
+        get() {
+            if (exponent == Int.MIN_VALUE) throw ArithmeticException("decimal exponent -2147483648 does not fit a BigDecimal scale")
+            return BigDecimal(coefficient, -exponent)
+        }
+
+    override fun equals(other: Any?) = other is DecimalValue && other.coefficient == coefficient && other.exponent == exponent
+    override fun hashCode() = 31 * coefficient.hashCode() + exponent
+    override fun toString() = "DecimalValue(${Scalars.decimalText(this)})"
 }
 
 /** An exact fraction in lowest terms (§2.4). */
@@ -142,10 +175,18 @@ class MapValue(val entries: List<Pair<Value, Value>>) : Value {
     override fun toString() = "MapValue($entries)"
 }
 
-/** A tag and an optional payload: `!active`, `!failed("disk full")`. */
+/** A tag and an optional payload: `!active`, `!failed("disk full")`, `!"at start"(x)`. */
 data class VariantValue(val tag: String, val payload: Value? = null) : Value {
     init {
-        require(Scalars.isIdent(tag)) { "invalid variant tag \"$tag\"" }
+        require(tag.isNotEmpty()) { "variant tag is empty" }
+        require(!tag.startsWith("@")) { "variant tag ${Scalars.quote(tag)} starts with `@`, which is reserved for implementation markers such as @redacted" }
+        checkScalarValues(tag)
+    }
+
+    companion object {
+        /** Whether [tag] is a valid variant tag: non-empty and not starting with `@` (§2.11). */
+        @JvmStatic
+        fun isValidTag(tag: String) = tag.isNotEmpty() && !tag.startsWith("@")
     }
 }
 
@@ -199,12 +240,15 @@ internal fun checkInt(i: BigInteger): BigInteger {
     return i
 }
 
-internal fun normalizeDecimal(d: BigDecimal): BigDecimal {
-    if (d.signum() == 0) return BigDecimal.ZERO
-    val n = d.stripTrailingZeros()
-    require(n.unscaledValue().bitLength() <= 127) { "decimal exceeds 38 significant digits" }
-    require(n.scale() != Int.MIN_VALUE) { "decimal exponent out of range" }
-    return n
+internal fun checkDecimalCoefficient(c: BigInteger): BigInteger {
+    require(c.bitLength() <= 127) { "decimal exceeds 38 significant digits" }
+    return c
+}
+
+/** The exponent of a `BigDecimal` with [d]'s scale; the scale −2^31 has no 32-bit exponent. */
+private fun negateScale(d: BigDecimal): Int {
+    require(d.scale() != Int.MIN_VALUE || d.signum() == 0) { "decimal exponent out of range" }
+    return if (d.signum() == 0) 0 else -d.scale()
 }
 
 internal fun checkTimestamp(t: Instant): Instant {

@@ -72,7 +72,7 @@ NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 
 ## Conformance
 
-`novafile-core` passes the `text/` and `binary/` directories of the conformance suite, and every writer profile and the binary encoder are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH`; both checks are skipped when absent.
+`novafile-core` passes the `text/` and `binary/` directories of the conformance suite, and every writer profile and the binary encoder are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags); both checks are skipped when absent.
 
 ```sh
 ./mvnw verify

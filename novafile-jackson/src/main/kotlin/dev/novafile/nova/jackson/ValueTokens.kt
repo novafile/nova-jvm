@@ -44,7 +44,8 @@ internal object ValueTokens {
                 else -> g.writeNumber(v.value)
             }
             is FloatValue -> g.writeNumber(v.value)
-            is DecimalValue -> g.writeNumber(v.value)
+            // The exponent -2^31 has no BigDecimal scale; such a decimal travels as its canonical text.
+            is DecimalValue -> if (v.exponent == Int.MIN_VALUE) g.writeString(Scalars.decimalText(v)) else g.writeNumber(v.value)
             is RationalValue -> g.writeString(v.value.toString())
             is StringValue -> g.writeString(v.value)
             is BytesValue -> g.writeBinary(v.value)

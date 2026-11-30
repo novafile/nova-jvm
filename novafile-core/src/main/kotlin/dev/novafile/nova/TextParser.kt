@@ -404,18 +404,20 @@ internal class TextParser(private val src: String) {
     }
 
     /** `!tag` with an optional `(payload)`. */
+    /** `!tag` with an optional `(payload)` directly after the tag; the tag is an identifier or a quoted string (§4.7). */
     private fun variantFlow(): Value {
         pos++
-        val tag = ident()
+        val tagPos = pos
+        val tag = if (peek() == '"'.code) quoted() else ident()
+        var payload: Value? = null
         if (peek() == '('.code) {
             pos++
             skipWsMulti()
-            val p = flow()
+            payload = flow()
             skipWsMulti()
             expect(')', "`)` after variant payload")
-            return VariantValue(tag, p)
         }
-        return VariantValue(tag)
+        return checked(tagPos) { VariantValue(tag, payload) }
     }
 
     /** A bare flow word; `:` ends it only before whitespace, a delimiter or the end of input. */

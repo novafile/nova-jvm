@@ -78,7 +78,7 @@ object NovaText {
         is BoolValue -> v.value.toString()
         is IntValue -> v.value.toString()
         is FloatValue -> Scalars.floatText(v.value)
-        is DecimalValue -> "@decimal(\"${Scalars.decimalText(v.value)}\")"
+        is DecimalValue -> "@decimal(\"${Scalars.decimalText(v)}\")"
         is RationalValue -> v.value.toString()
         is TimestampValue -> "@timestamp(\"${Scalars.timestampText(v.value)}\")"
         is DurationValue -> "@duration(\"${Scalars.durationText(v.value)}\")"
@@ -125,7 +125,7 @@ object NovaText {
                 o.append('}')
             }
             is VariantValue -> {
-                o.append('!').append(v.tag)
+                o.append('!').append(Scalars.keyText(v.tag))
                 v.payload?.let {
                     o.append('(')
                     writeFlow(o, it, sep)
@@ -201,7 +201,7 @@ object NovaText {
                     }
                 }
                 is VariantValue -> {
-                    out.append(" !").append(v.tag).append('\n')
+                    out.append(" !").append(Scalars.keyText(v.tag)).append('\n')
                     block(v.payload!!, indent + 2)
                 }
                 else -> {

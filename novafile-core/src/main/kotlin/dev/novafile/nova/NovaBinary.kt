@@ -209,8 +209,8 @@ object NovaBinary {
                 }
                 is DecimalValue -> {
                     out.byte(DECIMAL)
-                    out.zigzag(v.value.unscaledValue())
-                    out.zigzag(BigInteger.valueOf(-v.value.scale().toLong()))
+                    out.zigzag(v.coefficient)
+                    out.zigzag(BigInteger.valueOf(v.exponent.toLong()))
                 }
                 is RationalValue -> {
                     out.byte(RATIONAL)
@@ -440,9 +440,7 @@ object NovaBinary {
                     if ((c.signum() == 0 && e.signum() != 0) || (c.signum() != 0 && c.mod(BigInteger.TEN).signum() == 0)) {
                         fail("decimal is not normalized", start)
                     }
-                    // BigDecimal's scale is -exponent, so the exponent -2^31 is not representable.
-                    if (e == BigInteger.valueOf(Int.MIN_VALUE.toLong())) fail("decimal exponent out of range", start)
-                    DecimalValue(BigDecimal(c, -e.toInt()))
+                    DecimalValue(c, e.toInt())
                 }
                 RATIONAL -> {
                     val n = unzigzag(varint())

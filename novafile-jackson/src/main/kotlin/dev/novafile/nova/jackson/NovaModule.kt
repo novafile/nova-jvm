@@ -134,7 +134,7 @@ class NovaModule : SimpleModule("nova") {
             beanDesc: BeanDescription.Supplier,
             serializer: ValueSerializer<*>,
         ): ValueSerializer<*> = Wrapping(serializer as ValueSerializer<Any>) {
-            if (it is StringValue && Scalars.isIdent(it.value)) VariantValue(it.value) else it
+            if (it is StringValue && VariantValue.isValidTag(it.value)) VariantValue(it.value) else it
         }
     }
 
