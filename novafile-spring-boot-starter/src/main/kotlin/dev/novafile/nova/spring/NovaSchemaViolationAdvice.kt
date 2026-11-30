@@ -1,5 +1,6 @@
 package dev.novafile.nova.spring
 
+import dev.novafile.nova.schema.Issue
 import org.springframework.core.Ordered
 import org.springframework.core.annotation.Order
 import org.springframework.http.HttpStatus
@@ -15,9 +16,14 @@ import org.springframework.web.bind.annotation.RestControllerAdvice
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class NovaSchemaViolationAdvice {
     @ExceptionHandler(NovaSchemaViolationException::class)
-    fun schemaViolation(e: NovaSchemaViolationException): ProblemDetail =
-        ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "The NOVA body does not satisfy its schema (${e.issues.size} issue${if (e.issues.size == 1) "" else "s"}).").apply {
+    fun schemaViolation(e: NovaSchemaViolationException): ProblemDetail = problem(e.issues)
+
+    @ExceptionHandler(NovaReactiveSchemaViolationException::class)
+    fun reactiveSchemaViolation(e: NovaReactiveSchemaViolationException): ProblemDetail = problem(e.issues)
+
+    private fun problem(issues: List<Issue>): ProblemDetail =
+        ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "The NOVA body does not satisfy its schema (${issues.size} issue${if (issues.size == 1) "" else "s"}).").apply {
             title = "NOVA schema violation"
-            setProperty("issues", e.issues.map { mapOf("path" to it.path.toString(), "message" to it.message) })
+            setProperty("issues", issues.map { mapOf("path" to it.path.toString(), "message" to it.message) })
         }
 }

@@ -21,7 +21,7 @@ Requires Java 17+. Built against Spring Boot 4.2 (Jackson 3.1, Kotlin 2.4).
 </dependency>
 ```
 
-Controllers then read and write NOVA without changes, and so do clients built from the application's `RestClient.Builder` or `RestTemplateBuilder`:
+Controllers then read and write NOVA without changes, in Spring MVC and in WebFlux, and so do clients built from the application's `RestClient.Builder`, `RestTemplateBuilder` or `WebClient.Builder`:
 
 | Media type | Representation |
 | --- | --- |
@@ -30,7 +30,7 @@ Controllers then read and write NOVA without changes, and so do clients built fr
 
 The specification does not register media types yet; these are the ones this package uses (`NovaMediaTypes`).
 
-The converters are appended after Spring's defaults, so JSON stays the response format for clients that send no `Accept` header or accept anything. A client gets NOVA when it asks for it (`Accept: application/nova`), and a request body is read as NOVA when its `Content-Type` says so.
+The converters and codecs are ordered after Spring's JSON support, so JSON stays the response format for clients that send no `Accept` header or accept anything, and client bodies without a content type are still sent as JSON. A client gets NOVA when it asks for it (`Accept: application/nova`), and a body is read as NOVA when its `Content-Type` says so. In WebFlux a `Flux` is written as one list document, and a list document can be read into a `Flux`; `String` and `byte[]` bodies are left to Spring's own codecs.
 
 The `NovaMapper` bean is derived from the application's Jackson `JsonMapper`, so `spring.jackson.*` settings, naming strategies and registered modules apply to NOVA as well.
 
@@ -106,7 +106,6 @@ NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 
 - Templates (§9), the positional profile (§4.12), schema catalogs (§6.9) and imports other than the bundled `std`, schemas as data (§6.8).
 - Document-preserving editing: comments and spellings are not kept.
-- Spring WebFlux.
 - Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
 - On JDK 17 and 18, `Double.toString` is not always the shortest round-trip spelling, so canonical text of some floats can differ from the reference (the value is the same).
 

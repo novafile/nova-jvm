@@ -12,7 +12,9 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.http.converter.autoconfigure.ClientHttpMessageConvertersCustomizer
 import org.springframework.boot.http.converter.autoconfigure.ServerHttpMessageConvertersCustomizer
 import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration
+import org.springframework.boot.http.codec.CodecCustomizer
 import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
 import org.springframework.http.converter.HttpMessageConverter
 import org.springframework.util.unit.DataSize
 import tools.jackson.databind.json.JsonMapper
@@ -54,11 +56,32 @@ class NovaAutoConfiguration {
             builder.configureMessageConvertersList { it.addAll(converters(mapper, properties)) }
         }
 
-    /** Answers bodies that violate a declared `@NovaSchema` with 400 and the list of issues. */
+    /** Answers bodies that violate a declared `@NovaSchema` with 400 and the list of issues (Spring MVC and WebFlux). */
     @Bean
-    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnWebApplication
     @ConditionalOnMissingBean
     fun novaSchemaViolationAdvice() = NovaSchemaViolationAdvice()
+
+    /** NOVA codecs for WebFlux and WebClient, registered as custom codecs, which follow the default JSON codec. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = ["org.springframework.boot.http.codec.CodecCustomizer", "reactor.core.publisher.Mono"])
+    class ReactiveCodecs {
+        @Bean
+        fun novaCodecCustomizer(mapper: NovaMapper, properties: NovaProperties) = CodecCustomizer { configurer ->
+            val codec = NovaBodyCodec(mapper, properties.profile, properties.maxBodySize.toBytes())
+            val client = configurer is org.springframework.http.codec.ClientCodecConfigurer
+            for (frame in listOf(false, true)) {
+                configurer.customCodecs().register(NovaDecoder(codec, frame))
+                configurer.customCodecs().register(NovaEncoder(codec, frame, explicitOnly = client))
+            }
+        }
+
+        companion object {
+            @Bean
+            @JvmStatic
+            fun novaServerCodecOrder() = NovaServerCodecOrder()
+        }
+    }
 
     private fun converters(mapper: NovaMapper, properties: NovaProperties): List<HttpMessageConverter<*>> {
         val codec = NovaBodyCodec(mapper, properties.profile, properties.maxBodySize.toBytes())
