@@ -1,0 +1,91 @@
+# NOVA for the JVM
+
+Kotlin and Java support for **NOVA** (Notation for Objects, Values & Agents): the value model, the text and binary representations, Jackson 3 data binding, and Spring Boot 4 integration. The specification lives in [novafile/spec](https://github.com/novafile/spec); the reference implementation is the Rust workspace [novafile/nova](https://github.com/novafile/nova).
+
+| Module | Contents |
+| --- | --- |
+| `novafile-core` | Value model (§2), text reader and `human`/`compact`/`canonical` writers (§4), binary encoding, canonical encoding and revisions (§5.1–5.3), frames (§5.4). Depends only on the Kotlin standard library. |
+| `novafile-jackson` | `NovaMapper` and `NovaModule`: bind Java and Kotlin objects to NOVA text and frames with Jackson 3. |
+| `novafile-spring-boot-starter` | Auto-configuration: a `NovaMapper` bean and HTTP message converters for Spring MVC. |
+
+Requires Java 17+. Built against Spring Boot 4.2 (Jackson 3.1, Kotlin 2.4).
+
+## Spring Boot
+
+```xml
+<dependency>
+  <groupId>dev.novafile</groupId>
+  <artifactId>novafile-spring-boot-starter</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+Controllers then read and write NOVA without changes:
+
+| Media type | Representation |
+| --- | --- |
+| `application/nova`, `application/*+nova` | NOVA text, `human` profile, UTF-8 |
+| `application/vnd.nova+binary` | NOVA binary frame, compact encoding with CRC-32 |
+
+The specification does not register media types yet; these are the ones this package uses (`NovaMediaTypes`).
+
+The converters are appended after Spring's defaults, so JSON stays the response format for clients that send no `Accept` header or accept anything. A client gets NOVA when it asks for it (`Accept: application/nova`), and a request body is read as NOVA when its `Content-Type` says so.
+
+The `NovaMapper` bean is derived from the application's Jackson `JsonMapper`, so `spring.jackson.*` settings, naming strategies and registered modules apply to NOVA as well.
+
+## Jackson
+
+```kotlin
+val nova = NovaMapper(JsonMapper.builder().addModule(KotlinModule.Builder().build()).build())
+
+val text = nova.writeValueAsString(infra)                  // NOVA text
+val back = nova.readValue<Infra>(text)                     // Kotlin; Java: readValue(text, Infra.class)
+val frame = nova.writeValueAsFrame(infra)                  // binary frame
+val value = nova.toValue(infra)                            // dev.novafile.nova.Value
+```
+
+Mapping (spec §11.3):
+
+| Java / Kotlin | NOVA |
+| --- | --- |
+| `Instant`, `OffsetDateTime`, `ZonedDateTime` | timestamp (the offset is presentation and is dropped) |
+| `java.time.Duration` | duration |
+| `BigDecimal` | decimal (normalized: `12.50` reads back as `12.5`) |
+| `dev.novafile.nova.Rational` | rational |
+| `byte[]` | bytes |
+| `Set` | set |
+| enums | unit variant (`!active`) |
+| records, data classes, beans, `Map<String, …>` | record |
+| `List`, arrays | list |
+| `dev.novafile.nova.Value` | itself when writing; when reading, a `Value` target is exact, but a nested `Value` field receives the JSON-mapped form (§11.1): timestamps as text, sets and tuples as lists |
+
+Reading follows the spec's resolution rules (§6.3): a schema-free `deployed_at: 2026-11-17T16:00:00Z` (a string) binds to an `Instant`, `timeout: 1h30m` or `PT1H30M` to a `Duration`, and an enum accepts `!active` or `active`; a variant with a payload reads as `{tag: payload}`, Jackson's wrapper-object form for polymorphic types. Lossy conversions are refused rather than rounded: a decimal or rational into `double`, an integer beyond 2^53 into `double` (2^24 into `float`), a float into an integer, a string into an integer, float or boolean. Errors carry the path of the offending value.
+
+## Core
+
+```kotlin
+val v: Value = NovaText.parse(text)                // throws NovaException with line and column
+NovaText.write(v, Profile.COMPACT)
+v.revision()                                       // sha256:…
+NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
+```
+
+## Conformance
+
+`novafile-core` passes the `text/` and `binary/` directories of the conformance suite, and every writer profile and the binary encoder are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH`; both checks are skipped when absent.
+
+```sh
+./mvnw verify
+```
+
+## Not yet supported
+
+- Schemas (§6), queries and patches (§7), templates (§9), text and binary streams (§4.11, §5.5) and the positional profile (§4.12).
+- Document-preserving editing: comments and spellings are not kept.
+- Spring WebFlux, and auto-configuration of `RestClient` / `RestTemplate` converters (register `NovaHttpMessageConverter` yourself).
+- Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
+- On JDK 17 and 18, `Double.toString` is not always the shortest round-trip spelling, so canonical text of some floats can differ from the reference (the value is the same).
+
+## License
+
+EUPL-1.2 OR MPL-2.0, like the reference implementation.

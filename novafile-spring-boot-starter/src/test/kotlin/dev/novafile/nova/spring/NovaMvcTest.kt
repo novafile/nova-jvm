@@ -1,0 +1,115 @@
+package dev.novafile.nova.spring
+
+import dev.novafile.nova.NovaBinary
+import dev.novafile.nova.NovaText
+import dev.novafile.nova.RecordValue
+import dev.novafile.nova.StringValue
+import dev.novafile.nova.jackson.NovaMapper
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.autoconfigure.SpringBootApplication
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.post
+import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.RequestBody
+import org.springframework.web.bind.annotation.RestController
+import java.time.Instant
+
+data class Deployment(val serviceName: String, val replicas: Int, val deployedAt: Instant, val tags: Set<String>)
+
+@SpringBootApplication
+class TestApp
+
+@RestController
+class DeploymentController {
+    @PostMapping("/deployments")
+    fun echo(@RequestBody d: Deployment): Deployment = d.copy(replicas = d.replicas + 1)
+}
+
+@SpringBootTest(properties = ["spring.jackson.property-naming-strategy=SNAKE_CASE"])
+@AutoConfigureMockMvc
+class NovaMvcTest {
+    @Autowired
+    lateinit var mvc: MockMvc
+
+    @Autowired
+    lateinit var nova: NovaMapper
+
+    private val body = """
+        service_name: auth
+        replicas: 2
+        deployed_at: 2026-11-17T16:00:00Z
+        tags: [public, edge]
+    """.trimIndent()
+
+    @Test
+    fun `reads and writes NOVA text, with the application's Jackson settings`() {
+        val text = mvc.post("/deployments") {
+            contentType = NovaMediaTypes.TEXT
+            accept = NovaMediaTypes.TEXT
+            content = body
+        }.andExpect {
+            status { isOk() }
+            content { contentTypeCompatibleWith(NovaMediaTypes.TEXT) }
+        }.andReturn().response.contentAsString
+        assertTrue(text.startsWith("service_name: auth\nreplicas: 3\n"), text)
+        // Compared as values: set order is not part of the value.
+        val expected = "service_name: auth\nreplicas: 3\ndeployed_at: @timestamp(\"2026-11-17T16:00:00Z\")\ntags: @set[public, edge]\n"
+        assertEquals(NovaText.parse(expected), NovaText.parse(text))
+    }
+
+    @Test
+    fun `JSON stays the default response format`() {
+        for (accept in listOf(null, MediaType.ALL)) {
+            mvc.post("/deployments") {
+                contentType = NovaMediaTypes.TEXT
+                accept?.let { this.accept = it }
+                content = body
+            }.andExpect {
+                status { isOk() }
+                content { contentTypeCompatibleWith(MediaType.APPLICATION_JSON) }
+                jsonPath("$.service_name") { value("auth") }
+            }
+        }
+    }
+
+    @Test
+    fun `reads and writes binary frames`() {
+        val frame = NovaBinary.writeFrame(NovaText.parse(body))
+        val bytes = mvc.post("/deployments") {
+            contentType = NovaMediaTypes.FRAME
+            accept = NovaMediaTypes.FRAME
+            content = frame
+        }.andExpect {
+            status { isOk() }
+            content { contentType(NovaMediaTypes.FRAME) }
+        }.andReturn().response.contentAsByteArray
+        val v = NovaBinary.readFrame(bytes).value as RecordValue
+        assertEquals(StringValue("auth"), v["service_name"])
+        assertEquals(NovaText.parse("a: 3").let { (it as RecordValue)["a"] }, v["replicas"])
+    }
+
+    @Test
+    fun `malformed or mismatched NOVA is a bad request`() {
+        for (bad in listOf("service_name: [", "service_name: auth\nreplicas: lots\ndeployed_at: 2026-11-17T16:00:00Z\ntags: []")) {
+            mvc.post("/deployments") {
+                contentType = NovaMediaTypes.TEXT
+                content = bad
+            }.andExpect { status { isBadRequest() } }
+        }
+        mvc.post("/deployments") {
+            contentType = NovaMediaTypes.TEXT
+            content = byteArrayOf('a'.code.toByte(), ':'.code.toByte(), ' '.code.toByte(), 0xC3.toByte())
+        }.andExpect { status { isBadRequest() } }
+    }
+
+    @Test
+    fun `the NovaMapper bean is derived from the application's JsonMapper`() {
+        assertTrue("service_name: auth" in nova.writeValueAsString(Deployment("auth", 1, Instant.EPOCH, emptySet())))
+    }
+}
