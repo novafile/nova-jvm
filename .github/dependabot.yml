@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    # Let a new release age a week before it is proposed (supply-chain safety).
+    cooldown:
+      default-days: 7
+    groups:
+      maven:
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Let a new release age a week before it is proposed (supply-chain safety).
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
