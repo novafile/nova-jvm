@@ -215,6 +215,59 @@ internal class TextParser(private val src: String) {
     // Flow values
     // ------------------------------------------------------------------
 
+    /** The whole source as one flow value, with only whitespace and comments around it (NOVA Lines value mode). */
+    fun flowLine(): Value {
+        skipWsMulti()
+        val v = flow()
+        skipWsMulti()
+        if (!atEof()) fail("unexpected content after value")
+        return v
+    }
+
+    /** The whole source as one table row; an empty cell is null (§4.9). */
+    fun rowLine(): List<Value?> {
+        val cells = rowCells()
+        endLine()
+        if (!atEof()) fail("a table row must fit on one line")
+        return cells
+    }
+
+    /** The whole source as a column spec `{c1, name{…}, ..}` (proposal 0002 §4.2). */
+    fun columnsLine(): List<Column> {
+        skipInlineWs()
+        val cols = columnSpecs()
+        endLine()
+        if (!atEof()) fail("unexpected content after the column spec")
+        return cols
+    }
+
+    private fun columnSpecs(): List<Column> {
+        val start = pos
+        expect('{', "`{` to start the column list")
+        val cols = ArrayList<Column>()
+        while (true) {
+            skipInlineWs()
+            if (startsWith("..")) {
+                pos += 2
+                cols.add(Column.Rest)
+            } else {
+                val name = key()
+                cols.add(if (peek() == '{'.code) Column.Nested(name, nested { columnSpecs() }) else Column.Field(name))
+            }
+            skipInlineWs()
+            when (peek()) {
+                ','.code -> pos++
+                '}'.code -> {
+                    pos++
+                    break
+                }
+                else -> fail("expected `,` or `}` in column spec")
+            }
+        }
+        checked(start) { Column.validate(cols) }
+        return cols
+    }
+
     /** One flow value at the start of the source, and the number of characters it took. */
     fun flowPrefix(): Pair<Value, Int> = flow() to pos
 

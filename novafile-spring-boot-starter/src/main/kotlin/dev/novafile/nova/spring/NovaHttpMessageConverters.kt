@@ -89,3 +89,20 @@ class NovaFrameHttpMessageConverter(codec: NovaBodyCodec) : AbstractNovaHttpMess
     override fun decode(body: ByteArray, charset: Charset, type: JavaType): Any = codec.readFrame(body, type)
     override fun encode(value: Any, type: JavaType?, charset: Charset): ByteArray = codec.writeFrame(value, type)
 }
+
+/**
+ * Reads and writes collections and arrays as NOVA Lines (`application/nova-lines`): one record per line, for
+ * exports and LLM pipelines. Other types are left to the other converters.
+ */
+class NovaLinesHttpMessageConverter(codec: NovaBodyCodec) : AbstractNovaHttpMessageConverter(codec, NovaMediaTypes.LINES) {
+    override fun supports(clazz: Class<*>) = Collection::class.java.isAssignableFrom(clazz) || clazz.isArray
+
+    private fun listLike(type: Type, contextClass: Class<*>?) =
+        codec.mapper.constructType(GenericTypeResolver.resolveType(type, contextClass)).let { it.isCollectionLikeType || it.isArrayType }
+
+    override fun canRead(type: Type, contextClass: Class<*>?, mediaType: MediaType?) = listLike(type, contextClass) && canRead(mediaType)
+    override fun canWrite(type: Type?, clazz: Class<*>, mediaType: MediaType?) = (type?.let { listLike(it, null) } ?: supports(clazz)) && canWrite(mediaType)
+
+    override fun decode(body: ByteArray, charset: Charset, type: JavaType): Any = codec.readLines(body, charset, type)
+    override fun encode(value: Any, type: JavaType?, charset: Charset): ByteArray = codec.writeLines(value, type, charset)
+}

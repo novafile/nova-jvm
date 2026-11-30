@@ -3,11 +3,18 @@ package dev.novafile.nova.spring
 import dev.novafile.nova.Directive
 import dev.novafile.nova.NovaBinary
 import dev.novafile.nova.NovaDocument
+import dev.novafile.nova.ListValue
 import dev.novafile.nova.NovaException
+import dev.novafile.nova.NovaLines
+import dev.novafile.nova.Value
 import dev.novafile.nova.NovaText
 import dev.novafile.nova.Profile
 import dev.novafile.nova.jackson.NovaMapper
+import dev.novafile.nova.NovaPath
+import dev.novafile.nova.Segment
 import dev.novafile.nova.schema.ClasspathSchemas
+import dev.novafile.nova.schema.Issue
+import dev.novafile.nova.schema.SchemaViolationException
 import org.springframework.http.MediaType
 import tools.jackson.databind.JavaType
 import java.nio.ByteBuffer
@@ -25,6 +32,9 @@ object NovaMediaTypes {
 
     /** A NOVA binary frame (§5.4). */
     @JvmField val FRAME: MediaType = MediaType("application", "vnd.nova+binary")
+
+    /** NOVA Lines, one record per line (proposal 0002 §4.2). */
+    @JvmField val LINES: MediaType = MediaType("application", "nova-lines", Charsets.UTF_8)
 }
 
 /** The default body size limit of the NOVA converters and codecs: 10 MiB. */
@@ -52,6 +62,29 @@ class NovaBodyCodec @JvmOverloads constructor(
     fun readFrame(body: ByteArray, type: JavaType): Any {
         val frame = NovaBinary.readFrame(body)
         return bind(NovaDocument(listOfNotNull(frame.schema?.let { Directive("schema", it) }), frame.value), type)
+    }
+
+    /**
+     * A NOVA Lines body as a collection or array [type]. Malformed lines fail the whole body (strict); a
+     * [dev.novafile.nova.schema.NovaSchema] on the element class is applied to every record.
+     */
+    fun readLines(body: ByteArray, charset: Charset, type: JavaType): Any {
+        val records = NovaLines.readStrict(strictDecode(body, charset)).records
+        val element = type.contentType ?: throw IllegalArgumentException("NOVA Lines reads into collections and arrays, not ${type.typeName}")
+        return mapper.fromValue(ListValue(records.mapIndexed { i, r -> record(r, element, i.toLong()) }), type)
+    }
+
+    /** One NOVA Lines record, resolved against the schema [element] declares, if any; issues are reported under `[index]`. */
+    fun record(record: Value, element: JavaType, index: Long): Value = try {
+        ClasspathSchemas.of(element.rawClass)?.let { (schema, def) -> schema.resolve(record, def) } ?: record
+    } catch (e: SchemaViolationException) {
+        throw SchemaViolationException(e.issues.map { Issue(NovaPath(listOf(Segment.Index(index)) + it.path.segments), it.message) })
+    }
+
+    /** A collection or array as a NOVA Lines body: header, one line per element, `@end`. */
+    fun writeLines(value: Any?, type: JavaType?, charset: Charset): ByteArray {
+        val list = mapper.toValue(value, type) as? ListValue ?: throw IllegalArgumentException("NOVA Lines writes collections and arrays")
+        return NovaLines.write(list.items).toByteArray(charset)
     }
 
     fun writeText(value: Any?, type: JavaType?, charset: Charset): ByteArray = mapper.writeValueAsString(value, profile, type).toByteArray(charset)

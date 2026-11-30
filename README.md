@@ -4,7 +4,7 @@ Kotlin and Java support for **NOVA** (Notation for Objects, Values & Agents): th
 
 | Module | Contents |
 | --- | --- |
-| `novafile-core` | Value model (§2), text reader and `human`/`compact`/`canonical` writers (§4), binary encoding, canonical encoding and revisions (§5.1–5.3), frames (§5.4), paths (§7.1). Depends only on the Kotlin standard library. |
+| `novafile-core` | Value model (§2), text reader and `human`/`compact`/`canonical` writers (§4), binary encoding, canonical encoding and revisions (§5.1–5.3), frames (§5.4), paths (§7.1), NOVA Lines and binary record streams (proposal 0002). Depends only on the Kotlin standard library. |
 | `novafile-schema` | Schemas (§6): the `.novs` language, schema-directed resolution and validation with issue paths, partial validation, fingerprints, compatibility and SemVer release checks, the bundled `novafile.dev/std` library. `@pattern` runs on RE2J, in linear time. |
 | `novafile-jackson` | `NovaMapper` and `NovaModule`: bind Java and Kotlin objects to NOVA text and frames with Jackson 3. |
 | `novafile-spring-boot-starter` | Auto-configuration: a `NovaMapper` bean and HTTP message converters for Spring MVC. |
@@ -27,10 +27,13 @@ Controllers then read and write NOVA without changes, in Spring MVC and in WebFl
 | --- | --- |
 | `application/nova`, `application/*+nova` | NOVA text, UTF-8 |
 | `application/vnd.nova+binary` | NOVA binary frame, compact encoding with CRC-32 |
+| `application/nova-lines` | NOVA Lines: collections, arrays and `Flux`es, one record per line (proposal 0002) |
 
 The specification does not register media types yet; these are the ones this package uses (`NovaMediaTypes`).
 
 The converters and codecs are ordered after Spring's JSON support, so JSON stays the response format for clients that send no `Accept` header or accept anything, and client bodies without a content type are still sent as JSON. A client gets NOVA when it asks for it (`Accept: application/nova`), and a body is read as NOVA when its `Content-Type` says so. In WebFlux a `Flux` is written as one list document, and a list document can be read into a `Flux`; `String` and `byte[]` bodies are left to Spring's own codecs.
+
+For exports and LLM pipelines, `application/nova-lines` writes one record per line. In WebFlux it streams: each element of a `Flux` is flushed as it is emitted, and a client reading `bodyToFlux(T::class.java)` receives records while the response is still arriving. A malformed line fails the request body; a `@NovaSchema` on the element class is applied to every record.
 
 The `NovaMapper` bean is derived from the application's Jackson `JsonMapper`, so `spring.jackson.*` settings, naming strategies and registered modules apply to NOVA as well.
 
@@ -94,9 +97,21 @@ v.revision()                                       // sha256:…
 NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 ```
 
+### Record streams
+
+```kotlin
+val text = NovaLines.write(records, StreamHeader(key = "id", mode = StreamMode.Table(Column.parse("{id, req{method, path}, ..}"))))
+val read = NovaLines.read(text)                    // recovering: read.records, read.skipped (line numbers), read.segments (count, status)
+val bytes = NovaStreams.write(records)             // binary: !header, batched data frames, !end
+NovaStreams.read(bytes)                            // skips corrupt frames by byte offset and resyncs
+NovaLines.read(text, schema.positional())          // positional mode (§4.12) needs the schema
+```
+
+`NovaLines.Reader` reads one line at a time, for input that arrives incrementally.
+
 ## Conformance
 
-`novafile-core` passes the `text/` and `binary/` directories of the conformance suite, `novafile-schema` the `schema/` and `schema-versions/` directories, and every writer profile and the binary encoder are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags); both checks are skipped when absent.
+`novafile-core` passes the `text/` and `binary/` directories of the conformance suite, `novafile-schema` the `schema/`, `schema-versions/`, `lines/` and `streams/` directories, and every writer profile, the binary encoder and the NOVA Lines and stream writers are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags); both checks are skipped when absent.
 
 ```sh
 ./mvnw verify

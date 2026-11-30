@@ -14,12 +14,16 @@ import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.reactive.function.client.WebClient
 import org.springframework.web.reactive.function.client.WebClientResponseException
 import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
 import java.time.Instant
 
 @RestController
 class StreamingController {
     @GetMapping("/ports/stream")
     fun ports(): Flux<Port> = Flux.just(Port("auth", 8080), Port("api", 3000))
+
+    @GetMapping("/ports/slow")
+    fun slow(): Flux<Port> = Flux.just(Port("auth", 8080)).concatWith(Mono.delay(java.time.Duration.ofSeconds(5)).map { Port("api", 3000) })
 }
 
 /** A reactive server and the application's `WebClient.Builder`, both speaking NOVA through the codecs. */
@@ -57,6 +61,24 @@ class NovaWebFluxTest {
         assertEquals("- id: auth\n  port: 8080\n- id: api\n  port: 3000\n", text)
         val ports = client.get().uri("/ports/stream").accept(NovaMediaTypes.TEXT).retrieve().bodyToFlux(Port::class.java).collectList().block()
         assertEquals(listOf(Port("auth", 8080), Port("api", 3000)), ports)
+    }
+
+    @Test
+    fun `a Flux streams as NOVA Lines, both ways`() {
+        val text = client.get().uri("/ports/stream").accept(NovaMediaTypes.LINES).retrieve().bodyToMono(String::class.java).block()
+        assertEquals("@nova 0.2\n{id: auth, port: 8080}\n{id: api, port: 3000}\n@end 2\n", text)
+        val ports = client.get().uri("/ports/stream").accept(NovaMediaTypes.LINES).retrieve().bodyToFlux(Port::class.java).collectList().block()
+        assertEquals(listOf(Port("auth", 8080), Port("api", 3000)), ports)
+        val echoed = client.post().uri("/ports").contentType(NovaMediaTypes.LINES).accept(NovaMediaTypes.LINES)
+            .body(Flux.just(Port("web", 80)), Port::class.java).retrieve().bodyToFlux(Port::class.java).collectList().block()
+        assertEquals(listOf(Port("web", 80)), echoed)
+    }
+
+    @Test
+    fun `NOVA Lines records reach the client before the stream ends`() {
+        val first = client.get().uri("/ports/slow").accept(NovaMediaTypes.LINES).retrieve().bodyToFlux(Port::class.java)
+            .next().block(java.time.Duration.ofSeconds(3))
+        assertEquals(Port("auth", 8080), first)
     }
 
     @Test

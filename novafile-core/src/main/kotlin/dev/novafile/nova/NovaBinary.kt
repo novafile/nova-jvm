@@ -10,10 +10,17 @@ import java.time.Instant
 import java.util.Arrays
 import java.util.zip.CRC32
 
-/** A frame read by [NovaBinary.readFrame] (§5.4). */
-data class NovaFrame(val value: Value, val schema: String? = null, val flags: Int = 0)
+/**
+ * A frame (§5.4). [meta] frames (flag `0x20`, proposal 0002) carry stream-control values such as `!header` and
+ * `!end` rather than data.
+ */
+data class NovaFrame @JvmOverloads constructor(val value: Value, val schema: String? = null, val flags: Int = 0) {
+    val meta: Boolean get() = flags and NovaBinary.FLAG_META != 0
+}
 
-/** The binary value encoding (§5.1–5.3), canonical encoding and revisions (§2.13), and frames (§5.4). */
+/** One step of [NovaBinary.readFrames]: a frame, or a frame that failed, at its byte offset. */
+data class FrameResult(val offset: Int, val frame: NovaFrame?, val error: NovaException?)
+
 object NovaBinary {
     private const val NULL = 0x00
     private const val FALSE = 0x01
@@ -45,6 +52,11 @@ object NovaBinary {
     const val FLAG_DEDUPE = 0x08
     /** Frame flag: the payload may contain record lists. */
     const val FLAG_TABLES = 0x10
+    /** Frame flag (proposal 0002): the payload is a stream-control value, not a data record. */
+    const val FLAG_META = 0x20
+    private const val KNOWN_FLAGS = 0x3F
+    /** The largest frame payload read: 64 MiB. */
+    const val MAX_PAYLOAD = 64 shl 20
 
     /** Nesting limit for decoding (the spec requires at least 64). */
     const val MAX_DEPTH = 128
@@ -74,14 +86,15 @@ object NovaBinary {
         return v
     }
 
-    /** Wrap [value] in a frame, canonical or compact, with an optional schema reference and CRC-32. */
+    /** Wrap [value] in a frame, canonical or compact, with an optional schema reference and CRC-32; [meta] marks a stream-control frame. */
     @JvmStatic
     @JvmOverloads
-    fun writeFrame(value: Value, schema: String? = null, canonical: Boolean = false, crc32: Boolean = true): ByteArray {
+    fun writeFrame(value: Value, schema: String? = null, canonical: Boolean = false, crc32: Boolean = true, meta: Boolean = false): ByteArray {
         val payload = if (canonical) canonical(value) else encode(value)
         var flags = if (canonical) FLAG_CANONICAL else FLAG_DEDUPE or FLAG_TABLES
         if (schema != null) flags = flags or FLAG_SCHEMA
         if (crc32) flags = flags or FLAG_CRC32
+        if (meta) flags = flags or FLAG_META
         val out = Buf()
         out.bytes(MAGIC)
         out.byte(0x01)
@@ -103,28 +116,63 @@ object NovaBinary {
     /** Read exactly one frame from [bytes]. */
     @JvmStatic
     fun readFrame(bytes: ByteArray): NovaFrame {
-        val d = Decoder(bytes, 0, bytes.size)
-        if (bytes.size < 6 || !bytes.copyOfRange(0, 4).contentEquals(MAGIC)) throw NovaException("not a NOVA frame (bad magic)", offset = 0)
-        d.pos = 4
+        val (frame, end) = decodeFrame(bytes, 0)
+        if (end != bytes.size) throw NovaException("trailing bytes after the frame", offset = end)
+        return frame
+    }
+
+    /**
+     * Read the frames of a binary stream (§5.5). With [recover], a malformed frame is reported and reading
+     * resumes at the next `NOVA` magic after its start; otherwise reading stops after the first error.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun readFrames(bytes: ByteArray, recover: Boolean = true): Sequence<FrameResult> = sequence {
+        var at = 0
+        while (at < bytes.size) {
+            try {
+                val (frame, end) = decodeFrame(bytes, at)
+                yield(FrameResult(at, frame, null))
+                at = end
+            } catch (e: NovaException) {
+                yield(FrameResult(at, null, e))
+                if (!recover) return@sequence
+                var next = at + 1
+                while (next <= bytes.size - 4 && !(bytes[next] == MAGIC[0] && bytes[next + 1] == MAGIC[1] && bytes[next + 2] == MAGIC[2] && bytes[next + 3] == MAGIC[3])) next++
+                at = if (next <= bytes.size - 4) next else bytes.size
+            }
+        }
+    }
+
+    /** Decode the frame starting at [at]; returns it and the offset just past it. */
+    private fun decodeFrame(bytes: ByteArray, at: Int): Pair<NovaFrame, Int> {
+        val n = bytes.size - at
+        if (n < 6) throw NovaException(if (n >= 4 && !matchesMagic(bytes, at)) "bad magic" else "truncated frame", offset = at)
+        if (!matchesMagic(bytes, at)) throw NovaException("not a NOVA frame (bad magic)", offset = at)
+        val d = Decoder(bytes, at + 4, bytes.size)
         val version = d.byte()
-        if (version != 1) throw NovaException("unsupported frame version $version", offset = 4)
+        if (version != 1) throw NovaException("unsupported frame version $version", offset = at + 4)
         val flags = d.byte()
-        if (flags and 0x1F.inv() != 0) throw NovaException("unknown frame flags 0x%02X".format(java.util.Locale.ROOT, flags), offset = 5)
+        if (flags and KNOWN_FLAGS.inv() != 0) throw NovaException("unknown frame flags 0x%02X".format(java.util.Locale.ROOT, flags), offset = at + 5)
         val schema = if (flags and FLAG_SCHEMA != 0) d.literal(d.count()) else null
         val len = d.count()
+        if (len > MAX_PAYLOAD) throw NovaException("payload length $len exceeds $MAX_PAYLOAD", offset = d.pos)
         val start = d.pos
+        var end = start + len
+        if (flags and FLAG_CRC32 != 0) {
+            if (end + 4 > bytes.size) throw NovaException("truncated frame", offset = end)
+            val stored = (0 until 4).fold(0L) { acc, i -> (acc shl 8) or (bytes[end + i].toLong() and 0xFF) }
+            val actual = CRC32().apply { update(bytes, start, len) }.value
+            if (stored != actual) throw NovaException("CRC mismatch: expected %08x, got %08x".format(java.util.Locale.ROOT, stored, actual), offset = at)
+        }
         val payload = Decoder(bytes, start, start + len)
         val value = payload.value()
-        if (payload.pos != start + len) throw NovaException("trailing bytes in frame payload", offset = payload.pos)
-        d.pos = start + len
-        if (flags and FLAG_CRC32 != 0) {
-            val stored = (0 until 4).fold(0L) { acc, _ -> (acc shl 8) or d.byte().toLong() }
-            val actual = CRC32().apply { update(bytes, start, len) }.value
-            if (stored != actual) throw NovaException("frame CRC-32 mismatch", offset = start + len)
-        }
-        if (d.pos != bytes.size) throw NovaException("trailing bytes after the frame", offset = d.pos)
-        return NovaFrame(value, schema, flags)
+        if (payload.pos != start + len) throw NovaException("payload length does not match value", offset = payload.pos)
+        if (flags and FLAG_CRC32 != 0) end += 4
+        return NovaFrame(value, schema, flags) to end
     }
+
+    private fun matchesMagic(b: ByteArray, at: Int) = (0 until 4).all { b[at + it] == MAGIC[it] }
 
     // ------------------------------------------------------------------
     // Encoding

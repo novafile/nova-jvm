@@ -162,6 +162,24 @@ class NovaMvcTest {
     }
 
     @Test
+    fun `lists read and write as NOVA Lines`() {
+        val text = mvc.post("/ports") {
+            contentType = NovaMediaTypes.LINES
+            accept = NovaMediaTypes.LINES
+            content = "@nova 0.2\n@columns {id, port}\nauth, 8080\napi, 3000\n@end 2\n"
+        }.andExpect {
+            status { isOk() }
+            content { contentTypeCompatibleWith(NovaMediaTypes.LINES) }
+        }.andReturn().response.contentAsString
+        assertEquals("@nova 0.2\n{id: auth, port: 8080}\n{id: api, port: 3000}\n@end 2\n", text)
+        // A malformed line fails the whole body.
+        mvc.post("/ports") {
+            contentType = NovaMediaTypes.LINES
+            content = "{id: auth, port: 8080}\n{id: [\n"
+        }.andExpect { status { isBadRequest() } }
+    }
+
+    @Test
     fun `bodies beyond nova_max-body-size are refused with 413`() {
         val padding = "# " + "x".repeat(1100) + "\n"
         mvc.post("/deployments") {

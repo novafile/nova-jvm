@@ -272,6 +272,12 @@ class Schema internal constructor(
         else -> root ?: throw SchemaViolationException(listOf(Issue(dev.novafile.nova.NovaPath.ROOT, "schema has no @root")))
     }
 
+    /**
+     * The positional profile (SPEC §4.12) for record streams written against this schema, whose `@root` must be a
+     * list. Throws [IllegalArgumentException] otherwise.
+     */
+    fun positional(): dev.novafile.nova.PositionalCodec = Positional(this)
+
     /** The canonical schema text (§6.6). */
     fun canonicalText(): String = SchemaText.canonical(this)
 

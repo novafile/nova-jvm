@@ -42,4 +42,28 @@ class ReferenceCrossCheckTest {
             }
         }
     }
+
+    /** NOVA Lines (values and table mode) and binary streams written here must hash the same in `nvf`. */
+    @org.junit.jupiter.api.Test
+    fun `reference reads our record streams`() {
+        assumeTrue(nvfAvailable(), "needs `nvf` on the PATH")
+        val records = NovaText.parse(
+            """
+            - {ts: @timestamp("2026-11-17T16:00:00Z"), level: !error, req: {method: POST, status: 502}, extra: {a: 1}}
+            - {ts: @timestamp("2026-11-17T16:00:01Z"), level: !info, req: {method: GET, status: 200}}
+            - {ts: @timestamp("2026-11-17T16:00:02Z"), level: !warn, req: "n/a", note: "a, b"}
+            """.trimIndent(),
+        ) as ListValue
+        val expected = records.revision()
+        val table = StreamHeader(key = null, mode = StreamMode.Table(TextParser("{ts, level, req{method, status}, ..}").columnsLine()))
+        for ((name, header) in listOf("values" to StreamHeader(), "table" to table)) {
+            val text = NovaLines.write(records.items, header)
+            assertEquals(records, NovaLines.readStrict(text).value, name)
+            val f = tmp.resolve("$name.novl").toFile().apply { writeText(text) }
+            assertEquals(expected, nvfHash(f), "$name lines")
+            val bin = tmp.resolve("$name.bin").toFile().apply { writeBytes(NovaStreams.write(records.items, header)) }
+            assertEquals(records, NovaStreams.read(bin.readBytes()).value, "$name stream")
+            assertEquals(expected, nvfHash(bin), "$name stream")
+        }
+    }
 }

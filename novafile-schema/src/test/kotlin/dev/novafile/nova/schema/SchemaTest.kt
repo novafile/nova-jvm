@@ -59,4 +59,19 @@ class SchemaTest {
         val e = assertThrows<SchemaViolationException> { s.resolve(NovaText.parse("at: soon\nports: [0, 70000]\nextra: 1")) }
         assertEquals(listOf("at", "ports[0]", "ports[1]", "extra"), e.issues.map { it.path.toString() })
     }
+
+    @Test
+    fun `positional streams round-trip and refuse a different schema`() {
+        val text = "@schema events@1.0.0\n@root Event[]\nrecord Event:\n  id: u32\n  level: Level\n  msg?: string\nenum Level = info | error\n"
+        val s = Schema.parse(text)
+        val records = (NovaText.parse("- {id: 1, level: info, msg: started}\n- {id: 2, level: !error}") as dev.novafile.nova.ListValue).items
+        val header = dev.novafile.nova.StreamHeader(schema = s.positional().reference, mode = dev.novafile.nova.StreamMode.Positional)
+        val lines = dev.novafile.nova.NovaLines.write(records, header, s.positional())
+        assertTrue("(1, !info, started)" in lines && "(2, !error, !_)" in lines, lines)
+        val expected = s.resolve(dev.novafile.nova.ListValue(records))
+        assertEquals(expected, dev.novafile.nova.NovaLines.readStrict(lines, s.positional()).value)
+        assertEquals(expected, dev.novafile.nova.NovaStreams.read(dev.novafile.nova.NovaStreams.write(records, header, s.positional()), s.positional()).value)
+        val other = Schema.parse(text.replace("1.0.0", "1.0.1"))
+        assertTrue(dev.novafile.nova.NovaLines.read(lines, other.positional()).skipped.isNotEmpty())
+    }
 }

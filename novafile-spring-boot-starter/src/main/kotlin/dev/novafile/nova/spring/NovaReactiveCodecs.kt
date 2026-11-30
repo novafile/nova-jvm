@@ -122,7 +122,7 @@ class NovaServerCodecOrder : org.springframework.beans.factory.config.BeanPostPr
         org.springframework.http.codec.ServerCodecConfigurer by delegate {
         override fun getWriters(): List<org.springframework.http.codec.HttpMessageWriter<*>> {
             val writers = delegate.writers
-            val nova = writers.filter { (it as? org.springframework.http.codec.EncoderHttpMessageWriter<*>)?.encoder is NovaEncoder }
+            val nova = writers.filter { (it as? org.springframework.http.codec.EncoderHttpMessageWriter<*>)?.encoder.let { e -> e is NovaEncoder || e is NovaLinesEncoder } }
             val rest = writers - nova.toSet()
             // Right after the JSON writer; without one, before the final catch-all string writer.
             val json = rest.indexOfLast { w -> w.writableMediaTypes.any { it.type == "application" && it.subtype == "json" } }
@@ -131,5 +131,88 @@ class NovaServerCodecOrder : org.springframework.beans.factory.config.BeanPostPr
         }
 
         override fun clone(): org.springframework.http.codec.ServerCodecConfigurer = Reordered(delegate.clone())
+    }
+}
+
+/**
+ * Decodes NOVA Lines (`application/nova-lines`) as a stream: each record is decoded and emitted as soon as its
+ * line arrives, so a `Flux<T>` consumer sees records while the body is still being received. Malformed lines fail
+ * the stream; a [dev.novafile.nova.schema.NovaSchema] on the element class is applied to every record.
+ */
+class NovaLinesDecoder(private val codec: NovaBodyCodec) : org.springframework.core.codec.AbstractDecoder<Any>(NovaMediaTypes.LINES) {
+    private val lines = org.springframework.core.codec.StringDecoder.allMimeTypes(listOf("\n"), true).apply {
+        maxInMemorySize = codec.maxBodySize.toInt()
+    }
+
+    override fun canDecode(elementType: ResolvableType, mimeType: MimeType?) =
+        !raw(elementType) && mimeType != null && super.canDecode(elementType, mimeType)
+
+    override fun decode(input: Publisher<DataBuffer>, elementType: ResolvableType, mimeType: MimeType?, hints: MutableMap<String, Any>?): Flux<Any> =
+        Flux.defer {
+            val reader = dev.novafile.nova.NovaLines.Reader()
+            val element = codec.mapper.constructType(elementType.type)
+            var index = 0L
+            lines.decode(input, ResolvableType.forClass(String::class.java), mimeType, hints).concatMap { line ->
+                try {
+                    val record = reader.line(line) ?: return@concatMap Mono.empty<Any>()
+                    Mono.just(codec.mapper.fromValue<Any>(codec.record(record, element, index++), element))
+                } catch (e: IllegalArgumentException) {
+                    Mono.error(DecodingException("Invalid NOVA Lines, line ${reader.lineNumber}: ${e.message}", e))
+                } catch (e: NovaException) {
+                    Mono.error(DecodingException("Invalid NOVA Lines, line ${reader.lineNumber}: ${e.reason}", e))
+                } catch (e: SchemaViolationException) {
+                    Mono.error(NovaReactiveSchemaViolationException(e.issues, e))
+                } catch (e: JacksonException) {
+                    Mono.error(DecodingException("NOVA Lines record ${index - 1} does not match ${element.typeName}: ${e.originalMessage}", e))
+                }
+            }
+        }
+
+    override fun decodeToMono(input: Publisher<DataBuffer>, elementType: ResolvableType, mimeType: MimeType?, hints: MutableMap<String, Any>?): Mono<Any> {
+        val element = elementType.asCollection().getGeneric(0).takeIf { it != ResolvableType.NONE } ?: elementType.componentType
+        return decode(input, element, mimeType, hints).collectList().map { codec.mapper.fromValue<Any>(codec.mapper.toValue(it), codec.mapper.constructType(elementType.type)) }
+    }
+}
+
+/**
+ * Encodes a `Flux` (or a collection) as NOVA Lines, one line per element, flushed as each is emitted: a header,
+ * the records, and an `@end` trailer with the count once the source completes.
+ */
+class NovaLinesEncoder @JvmOverloads constructor(
+    private val codec: NovaBodyCodec,
+    /** Encode only when NOVA Lines is asked for explicitly: for clients, so a body without a content type stays JSON. */
+    private val explicitOnly: Boolean = false,
+) : AbstractEncoder<Any>(MimeType("application", "nova-lines")), org.springframework.http.codec.HttpMessageEncoder<Any> {
+
+    override fun canEncode(elementType: ResolvableType, mimeType: MimeType?) =
+        !raw(elementType) && (mimeType != null || !explicitOnly) && super.canEncode(elementType, mimeType)
+
+    override fun getStreamingMediaTypes(): List<org.springframework.http.MediaType> = listOf(org.springframework.http.MediaType("application", "nova-lines"))
+
+    override fun encode(input: Publisher<out Any>, bufferFactory: DataBufferFactory, elementType: ResolvableType, mimeType: MimeType?, hints: MutableMap<String, Any>?): Flux<DataBuffer> {
+        val charset = mimeType?.charset ?: Charsets.UTF_8
+        val element = codec.mapper.constructType(elementType.type)
+        fun buffer(s: String) = bufferFactory.wrap(s.toByteArray(charset))
+        fun line(v: Any): String = try {
+            dev.novafile.nova.NovaLines.recordText(codec.mapper.toValue(v, element.takeIf { it.rawClass.isInstance(v) }))
+        } catch (e: RuntimeException) {
+            throw EncodingException("Could not write NOVA Lines: ${e.message}", e)
+        }
+        // A Mono (a collection return value) is written as one buffer: Spring expects exactly one for a Mono.
+        if (input is Mono) {
+            return Mono.from(input).map { v ->
+                val items = (v as? Iterable<*>)?.filterNotNull() ?: (v as? Array<*>)?.filterNotNull() ?: listOf(v)
+                val sb = StringBuilder(dev.novafile.nova.NovaLines.headerText())
+                items.forEach { sb.append(line(it)) }
+                buffer(sb.append("@end ").append(items.size).append('\n').toString())
+            }.flux()
+        }
+        // A Flux streams: one buffer per record, flushed as each is emitted, then the count.
+        val count = java.util.concurrent.atomic.AtomicLong()
+        return Flux.concat(
+            Mono.fromCallable { buffer(dev.novafile.nova.NovaLines.headerText()) },
+            Flux.from(input).map { v -> buffer(line(v)).also { count.incrementAndGet() } },
+            Mono.fromCallable { buffer("@end ${count.get()}\n") },
+        )
     }
 }

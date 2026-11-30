@@ -74,6 +74,8 @@ class NovaAutoConfiguration {
                 configurer.customCodecs().register(NovaDecoder(codec, frame))
                 configurer.customCodecs().register(NovaEncoder(codec, frame, explicitOnly = client))
             }
+            configurer.customCodecs().register(NovaLinesDecoder(codec))
+            configurer.customCodecs().register(NovaLinesEncoder(codec, explicitOnly = client))
         }
 
         companion object {
@@ -85,6 +87,6 @@ class NovaAutoConfiguration {
 
     private fun converters(mapper: NovaMapper, properties: NovaProperties): List<HttpMessageConverter<*>> {
         val codec = NovaBodyCodec(mapper, properties.profile, properties.maxBodySize.toBytes())
-        return listOf(NovaHttpMessageConverter(codec), NovaFrameHttpMessageConverter(codec))
+        return listOf(NovaHttpMessageConverter(codec), NovaFrameHttpMessageConverter(codec), NovaLinesHttpMessageConverter(codec))
     }
 }
