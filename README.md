@@ -20,7 +20,7 @@ Requires Java 17+. Built against Spring Boot 4.2 (Jackson 3.1, Kotlin 2.4).
 </dependency>
 ```
 
-Controllers then read and write NOVA without changes, and so do clients built from the application's `RestClient.Builder`:
+Controllers then read and write NOVA without changes, and so do clients built from the application's `RestClient.Builder` or `RestTemplateBuilder`:
 
 | Media type | Representation |
 | --- | --- |
@@ -87,7 +87,7 @@ NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 
 - Schemas (§6), queries and patches (§7), templates (§9), text and binary streams (§4.11, §5.5) and the positional profile (§4.12).
 - Document-preserving editing: comments and spellings are not kept.
-- Spring WebFlux. `RestTemplate` is untested; if its builder does not pick the converters up, register `NovaHttpMessageConverter` yourself.
+- Spring WebFlux.
 - Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
 - On JDK 17 and 18, `Double.toString` is not always the shortest round-trip spelling, so canonical text of some floats can differ from the reference (the value is the same).
 

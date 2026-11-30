@@ -1,0 +1,26 @@
+{
+  "groups": [
+    {
+      "name": "nova",
+      "type": "dev.novafile.nova.spring.NovaProperties",
+      "sourceType": "dev.novafile.nova.spring.NovaProperties"
+    }
+  ],
+  "properties": [
+    {
+      "name": "nova.profile",
+      "type": "dev.novafile.nova.Profile",
+      "description": "Layout of NOVA text that is written: human, compact (tables, for LLMs) or canonical.",
+      "sourceType": "dev.novafile.nova.spring.NovaProperties",
+      "defaultValue": "human"
+    },
+    {
+      "name": "nova.max-body-size",
+      "type": "org.springframework.util.unit.DataSize",
+      "description": "Largest NOVA body that is read, in requests and in client responses; longer bodies are refused (HTTP 413).",
+      "sourceType": "dev.novafile.nova.spring.NovaProperties",
+      "defaultValue": "10MB"
+    }
+  ],
+  "hints": []
+}
