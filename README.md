@@ -4,7 +4,7 @@ Kotlin and Java support for **NOVA** (Notation for Objects, Values & Agents): th
 
 | Module | Contents |
 | --- | --- |
-| `novafile-core` | Value model (§2), text reader and `human`/`compact`/`canonical` writers (§4), binary encoding, canonical encoding and revisions (§5.1–5.3), frames (§5.4), paths (§7.1), NOVA Lines and binary record streams (proposal 0002). Depends only on the Kotlin standard library. |
+| `novafile-core` | Value model (§2), text reader and `human`/`compact`/`canonical` writers (§4), binary encoding, canonical encoding and revisions (§5.1–5.3), frames (§5.4), paths, queries and conditional patches (§7), NOVA Lines and binary record streams (proposal 0002). Depends only on the Kotlin standard library. |
 | `novafile-schema` | Schemas (§6): the `.novs` language, schema-directed resolution and validation with issue paths, partial validation, fingerprints, compatibility and SemVer release checks, the bundled `novafile.dev/std` library. `@pattern` runs on RE2J, in linear time. |
 | `novafile-jackson` | `NovaMapper` and `NovaModule`: bind Java and Kotlin objects to NOVA text and frames with Jackson 3. |
 | `novafile-spring-boot-starter` | Auto-configuration: a `NovaMapper` bean and HTTP message converters for Spring MVC. |
@@ -97,6 +97,25 @@ v.revision()                                       // sha256:…
 NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 ```
 
+### Queries and patches
+
+An agent reads only the part it needs, with the revision it was taken from, and writes back a conditional patch that applies atomically or not at all:
+
+```kotlin
+val response = NovaQuery.get(doc, "@get services[id=api].{replicas,port}")
+response.toText()                                  // @revision sha256:…  @scope services[id=api]  replicas: 5 …
+
+val result = NovaPatch.apply(doc, """
+    @patch ${response.revision}
+    @scope services[id=api]
+    replicas: 5 -> 8
+    + tags: canary
+""".trimIndent()) { schema.validate(it).map(Issue::toString) }     // optional validation of the result
+result.value                                       // the new document; result.revision its revision
+```
+
+A stale base, a conflicting old value, a failed test or an invalid result throws `PatchException` with the kind, the failing operation and its line; the input document is never changed.
+
 ### Record streams
 
 ```kotlin
@@ -111,7 +130,7 @@ NovaLines.read(text, schema.positional())          // positional mode (§4.12) n
 
 ## Conformance
 
-`novafile-core` passes the `text/` and `binary/` directories of the conformance suite, `novafile-schema` the `schema/`, `schema-versions/`, `lines/` and `streams/` directories, and every writer profile, the binary encoder and the NOVA Lines and stream writers are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags); both checks are skipped when absent.
+`novafile-core` passes the `text/`, `binary/`, `query/` and `patch/` directories of the conformance suite, `novafile-schema` the `schema/`, `schema-versions/`, `lines/` and `streams/` directories, and every writer profile, the binary encoder and the NOVA Lines and stream writers are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags); both checks are skipped when absent.
 
 ```sh
 ./mvnw verify
@@ -119,7 +138,7 @@ NovaLines.read(text, schema.positional())          // positional mode (§4.12) n
 
 ## Not yet supported
 
-- Templates (§9), the positional profile (§4.12), schema catalogs (§6.9) and imports other than the bundled `std`, schemas as data (§6.8).
+- Templates (§9), positional documents outside streams (§4.12), schema catalogs (§6.9) and imports other than the bundled `std`, schemas as data (§6.8), diffs (§7.6, optional) and result envelopes (§8.2).
 - Document-preserving editing: comments and spellings are not kept.
 - Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
 - On JDK 17 and 18, `Double.toString` is not always the shortest round-trip spelling, so canonical text of some floats can differ from the reference (the value is the same).
