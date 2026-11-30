@@ -1,0 +1,10 @@
+@schema deployment@1.0.0
+@root Deployment
+
+enum Status = active | draining
+
+record Deployment:
+  service_name: string @len(1..)
+  replicas: u8 @range(1..10)
+  status: Status = !active
+  deployed_at: timestamp

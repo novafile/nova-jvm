@@ -49,6 +49,10 @@ object NovaText {
         return sb.append(write(document.value, profile)).toString()
     }
 
+    /** One flow value at the start of [text], and how many characters it took. Throws [NovaException]. */
+    @JvmStatic
+    fun parseFlowPrefix(text: String): Pair<Value, Int> = TextParser(text).flowPrefix()
+
     /** The single-line flow form of [value] (§4.7). */
     @JvmStatic
     fun flow(value: Value): String = StringBuilder().also { writeFlow(it, value, ", ") }.toString()

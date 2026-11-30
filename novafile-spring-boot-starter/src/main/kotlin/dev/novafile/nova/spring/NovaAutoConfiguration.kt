@@ -6,6 +6,7 @@ import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.http.converter.autoconfigure.ClientHttpMessageConvertersCustomizer
@@ -53,8 +54,14 @@ class NovaAutoConfiguration {
             builder.configureMessageConvertersList { it.addAll(converters(mapper, properties)) }
         }
 
+    /** Answers bodies that violate a declared `@NovaSchema` with 400 and the list of issues. */
+    @Bean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnMissingBean
+    fun novaSchemaViolationAdvice() = NovaSchemaViolationAdvice()
+
     private fun converters(mapper: NovaMapper, properties: NovaProperties): List<HttpMessageConverter<*>> {
-        val max = properties.maxBodySize.toBytes()
-        return listOf(NovaHttpMessageConverter(mapper, properties.profile, max), NovaFrameHttpMessageConverter(mapper, max))
+        val codec = NovaBodyCodec(mapper, properties.profile, properties.maxBodySize.toBytes())
+        return listOf(NovaHttpMessageConverter(codec), NovaFrameHttpMessageConverter(codec))
     }
 }

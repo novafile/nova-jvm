@@ -20,6 +20,10 @@
       <artifactId>novafile-jackson</artifactId>
     </dependency>
     <dependency>
+      <groupId>dev.novafile</groupId>
+      <artifactId>novafile-schema</artifactId>
+    </dependency>
+    <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-autoconfigure</artifactId>
     </dependency>

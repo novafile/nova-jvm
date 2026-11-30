@@ -18,9 +18,16 @@ import org.springframework.test.web.servlet.post
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RestController
+import dev.novafile.nova.schema.NovaSchema
 import java.time.Instant
 
 data class Deployment(val serviceName: String, val replicas: Int, val deployedAt: Instant, val tags: Set<String>)
+
+@Suppress("EnumEntryName")
+enum class Status { active, draining }
+
+@NovaSchema("schemas/deployment.novs")
+data class CheckedDeployment(val serviceName: String, val replicas: Int, val status: Status, val deployedAt: Instant)
 
 @SpringBootApplication
 class TestApp
@@ -32,6 +39,9 @@ class DeploymentController {
 
     @PostMapping("/deployments/batch")
     fun echoAll(@RequestBody ds: List<Deployment>): List<Deployment> = ds
+
+    @PostMapping("/checked")
+    fun checked(@RequestBody d: CheckedDeployment): CheckedDeployment = d
 
     @PostMapping("/ports")
     fun echoPorts(@RequestBody ps: List<Port>): List<Port> = ps
@@ -114,6 +124,41 @@ class NovaMvcTest {
             contentType = NovaMediaTypes.TEXT
             content = byteArrayOf('a'.code.toByte(), ':'.code.toByte(), ' '.code.toByte(), 0xC3.toByte())
         }.andExpect { status { isBadRequest() } }
+    }
+
+    @Test
+    fun `a declared schema resolves the body before binding`() {
+        // `status` is absent: the schema's default `!active` fills it in; `deployed_at` is a plain string.
+        mvc.post("/checked") {
+            contentType = NovaMediaTypes.TEXT
+            accept = NovaMediaTypes.TEXT
+            content = "@schema deployment@1.0.0\nservice_name: auth\nreplicas: 2\ndeployed_at: 2026-11-17T16:00:00Z"
+        }.andExpect {
+            status { isOk() }
+            content { string(org.hamcrest.Matchers.containsString("status: !active")) }
+        }
+    }
+
+    @Test
+    fun `schema violations answer 400 with every issue and its path`() {
+        mvc.post("/checked") {
+            contentType = NovaMediaTypes.TEXT
+            accept = MediaType.APPLICATION_JSON
+            content = "service_name: \"\"\nreplicas: 50\nstatus: exploded\ndeployed_at: yesterday\nextra: 1"
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.title") { value("NOVA schema violation") }
+            jsonPath("$.issues[*].path") { value(org.hamcrest.Matchers.containsInAnyOrder("service_name", "replicas", "status", "deployed_at", "extra")) }
+        }
+        // A document written against another major version is refused before resolution (§6.7).
+        mvc.post("/checked") {
+            contentType = NovaMediaTypes.TEXT
+            accept = MediaType.APPLICATION_JSON
+            content = "@schema deployment@2.0.0\nservice_name: auth\nreplicas: 2\ndeployed_at: 2026-11-17T16:00:00Z"
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.issues[0].path") { value(".") }
+        }
     }
 
     @Test

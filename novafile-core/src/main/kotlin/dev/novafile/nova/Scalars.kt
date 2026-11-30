@@ -446,5 +446,6 @@ object Scalars {
     internal fun startsListItem(t: String) = t == "-" || t.startsWith("- ") || t.startsWith("-\t")
 
     /** A key as written: bare identifier or quoted string. */
-    internal fun keyText(k: String) = if (isIdent(k)) k else quote(k)
+    @JvmStatic
+    fun keyText(k: String) = if (isIdent(k)) k else quote(k)
 }

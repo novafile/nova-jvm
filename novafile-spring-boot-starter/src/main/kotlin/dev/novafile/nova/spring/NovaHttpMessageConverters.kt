@@ -1,10 +1,10 @@
 package dev.novafile.nova.spring
 
-import dev.novafile.nova.NovaBinary
 import dev.novafile.nova.NovaException
-import dev.novafile.nova.NovaText
 import dev.novafile.nova.Profile
 import dev.novafile.nova.jackson.NovaMapper
+import dev.novafile.nova.schema.Issue
+import dev.novafile.nova.schema.SchemaViolationException
 import org.springframework.core.GenericTypeResolver
 import org.springframework.http.HttpInputMessage
 import org.springframework.http.HttpOutputMessage
@@ -14,61 +14,49 @@ import org.springframework.http.converter.HttpMessageNotReadableException
 import org.springframework.http.converter.HttpMessageNotWritableException
 import org.springframework.web.server.PayloadTooLargeException
 import tools.jackson.core.JacksonException
+import tools.jackson.databind.JavaType
 import java.lang.reflect.Type
 import java.nio.charset.Charset
 
-/** Media types of the NOVA representations. */
-object NovaMediaTypes {
-    /** NOVA text (§4). The spec does not register a media type; this is the one these converters use. */
-    @JvmField val TEXT: MediaType = MediaType("application", "nova", Charsets.UTF_8)
-
-    /** Any `application/…+nova` vendor type, read and written as NOVA text. */
-    @JvmField val TEXT_SUFFIXED: MediaType = MediaType("application", "*+nova", Charsets.UTF_8)
-
-    /** A NOVA binary frame (§5.4). */
-    @JvmField val FRAME: MediaType = MediaType("application", "vnd.nova+binary")
-}
-
-/** The default body size limit of the NOVA converters: 10 MiB. */
-const val DEFAULT_MAX_BODY_SIZE: Long = 10L * 1024 * 1024
+/**
+ * A NOVA body that does not satisfy the schema its target class declares. Spring MVC answers it with 400 and a
+ * problem detail that lists every issue with its path (see [NovaSchemaViolationAdvice]).
+ */
+class NovaSchemaViolationException(val issues: List<Issue>, input: HttpInputMessage, cause: Throwable? = null) :
+    HttpMessageNotReadableException("NOVA does not satisfy its schema:\n" + issues.joinToString("\n"), cause, input)
 
 /**
  * Shared binding for both converters: resolves generic types, bounds the body size and maps failures to
- * Spring's exceptions. A body longer than [maxBodySize] bytes is refused with [PayloadTooLargeException]
+ * Spring's exceptions. A body longer than the codec's limit is refused with [PayloadTooLargeException]
  * (HTTP 413 in Spring MVC) before it is parsed.
  */
-abstract class AbstractNovaHttpMessageConverter(
-    protected val mapper: NovaMapper,
-    protected val maxBodySize: Long,
-    vararg types: MediaType,
-) : AbstractGenericHttpMessageConverter<Any>(*types) {
-
-    init {
-        require(maxBodySize in 0 until Int.MAX_VALUE) { "maxBodySize must be between 0 and ${Int.MAX_VALUE - 1} bytes" }
-    }
+abstract class AbstractNovaHttpMessageConverter(protected val codec: NovaBodyCodec, vararg types: MediaType) :
+    AbstractGenericHttpMessageConverter<Any>(*types) {
 
     override fun supports(clazz: Class<*>) = true
 
     override fun readInternal(clazz: Class<out Any>, input: HttpInputMessage): Any = read(clazz, null, input)
 
     override fun read(type: Type, contextClass: Class<*>?, input: HttpInputMessage): Any {
-        val javaType = mapper.constructType(GenericTypeResolver.resolveType(type, contextClass))
+        val javaType = codec.mapper.constructType(GenericTypeResolver.resolveType(type, contextClass))
         // One byte past the limit tells a body that is too long from one that fits exactly.
-        val body = input.body.readNBytes(maxBodySize.toInt() + 1)
-        if (body.size > maxBodySize) {
-            throw PayloadTooLargeException(IllegalStateException("NOVA body exceeds $maxBodySize bytes"))
+        val body = input.body.readNBytes(codec.maxBodySize.toInt() + 1)
+        if (body.size > codec.maxBodySize) {
+            throw PayloadTooLargeException(IllegalStateException("NOVA body exceeds ${codec.maxBodySize} bytes"))
         }
         return try {
             decode(body, input.headers.contentType?.charset ?: Charsets.UTF_8, javaType)
         } catch (e: NovaException) {
             throw HttpMessageNotReadableException("Invalid NOVA: ${e.message}", e, input)
+        } catch (e: SchemaViolationException) {
+            throw NovaSchemaViolationException(e.issues, input, e)
         } catch (e: JacksonException) {
             throw HttpMessageNotReadableException("NOVA does not match ${javaType.typeName}: ${e.originalMessage}", e, input)
         }
     }
 
     override fun writeInternal(value: Any, type: Type?, output: HttpOutputMessage) {
-        val javaType = type?.let(mapper::constructType)?.takeIf { it.rawClass.isInstance(value) }
+        val javaType = type?.let(codec.mapper::constructType)?.takeIf { it.rawClass.isInstance(value) }
         val bytes = try {
             encode(value, javaType, output.headers.contentType?.charset ?: Charsets.UTF_8)
         } catch (e: RuntimeException) {
@@ -77,40 +65,27 @@ abstract class AbstractNovaHttpMessageConverter(
         output.body.write(bytes)
     }
 
-    protected abstract fun decode(body: ByteArray, charset: Charset, type: tools.jackson.databind.JavaType): Any
-    protected abstract fun encode(value: Any, type: tools.jackson.databind.JavaType?, charset: Charset): ByteArray
+    protected abstract fun decode(body: ByteArray, charset: Charset, type: JavaType): Any
+    protected abstract fun encode(value: Any, type: JavaType?, charset: Charset): ByteArray
 }
 
 /** Reads and writes NOVA text as `application/nova` and `application/…+nova` vendor types. */
-class NovaHttpMessageConverter @JvmOverloads constructor(
-    mapper: NovaMapper,
-    private val profile: Profile = Profile.HUMAN,
-    maxBodySize: Long = DEFAULT_MAX_BODY_SIZE,
-) : AbstractNovaHttpMessageConverter(mapper, maxBodySize, NovaMediaTypes.TEXT, NovaMediaTypes.TEXT_SUFFIXED) {
+class NovaHttpMessageConverter(codec: NovaBodyCodec) :
+    AbstractNovaHttpMessageConverter(codec, NovaMediaTypes.TEXT, NovaMediaTypes.TEXT_SUFFIXED) {
 
-    override fun decode(body: ByteArray, charset: Charset, type: tools.jackson.databind.JavaType): Any =
-        mapper.fromValue(NovaText.parse(strictDecode(body, charset)), type)
+    @JvmOverloads
+    constructor(mapper: NovaMapper, profile: Profile = Profile.HUMAN, maxBodySize: Long = DEFAULT_MAX_BODY_SIZE) :
+        this(NovaBodyCodec(mapper, profile, maxBodySize))
 
-    /** Malformed bytes are an error, not replacement characters. */
-    private fun strictDecode(body: ByteArray, charset: Charset): String = try {
-        charset.newDecoder()
-            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-            .decode(java.nio.ByteBuffer.wrap(body)).toString()
-    } catch (e: java.nio.charset.CharacterCodingException) {
-        throw NovaException("request body is not valid ${charset.name()}")
-    }
-
-    override fun encode(value: Any, type: tools.jackson.databind.JavaType?, charset: Charset): ByteArray =
-        mapper.writeValueAsString(value, profile, type).toByteArray(charset)
+    override fun decode(body: ByteArray, charset: Charset, type: JavaType): Any = codec.readText(body, charset, type)
+    override fun encode(value: Any, type: JavaType?, charset: Charset): ByteArray = codec.writeText(value, type, charset)
 }
 
 /** Reads and writes NOVA binary frames as `application/vnd.nova+binary`; frames are written compact with a CRC-32. */
-class NovaFrameHttpMessageConverter @JvmOverloads constructor(mapper: NovaMapper, maxBodySize: Long = DEFAULT_MAX_BODY_SIZE) :
-    AbstractNovaHttpMessageConverter(mapper, maxBodySize, NovaMediaTypes.FRAME) {
-    override fun decode(body: ByteArray, charset: Charset, type: tools.jackson.databind.JavaType): Any =
-        mapper.fromValue(NovaBinary.readFrame(body).value, type)
+class NovaFrameHttpMessageConverter(codec: NovaBodyCodec) : AbstractNovaHttpMessageConverter(codec, NovaMediaTypes.FRAME) {
+    @JvmOverloads
+    constructor(mapper: NovaMapper, maxBodySize: Long = DEFAULT_MAX_BODY_SIZE) : this(NovaBodyCodec(mapper, Profile.HUMAN, maxBodySize))
 
-    override fun encode(value: Any, type: tools.jackson.databind.JavaType?, charset: Charset): ByteArray =
-        mapper.writeValueAsFrame(value, type = type)
+    override fun decode(body: ByteArray, charset: Charset, type: JavaType): Any = codec.readFrame(body, type)
+    override fun encode(value: Any, type: JavaType?, charset: Charset): ByteArray = codec.writeFrame(value, type)
 }

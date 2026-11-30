@@ -4,7 +4,8 @@ Kotlin and Java support for **NOVA** (Notation for Objects, Values & Agents): th
 
 | Module | Contents |
 | --- | --- |
-| `novafile-core` | Value model (§2), text reader and `human`/`compact`/`canonical` writers (§4), binary encoding, canonical encoding and revisions (§5.1–5.3), frames (§5.4). Depends only on the Kotlin standard library. |
+| `novafile-core` | Value model (§2), text reader and `human`/`compact`/`canonical` writers (§4), binary encoding, canonical encoding and revisions (§5.1–5.3), frames (§5.4), paths (§7.1). Depends only on the Kotlin standard library. |
+| `novafile-schema` | Schemas (§6): the `.novs` language, schema-directed resolution and validation with issue paths, partial validation, fingerprints, compatibility and SemVer release checks, the bundled `novafile.dev/std` library. `@pattern` runs on RE2J, in linear time. |
 | `novafile-jackson` | `NovaMapper` and `NovaModule`: bind Java and Kotlin objects to NOVA text and frames with Jackson 3. |
 | `novafile-spring-boot-starter` | Auto-configuration: a `NovaMapper` bean and HTTP message converters for Spring MVC. |
 
@@ -37,6 +38,24 @@ The `NovaMapper` bean is derived from the application's Jackson `JsonMapper`, so
 | --- | --- | --- |
 | `nova.profile` | `human` | Layout of NOVA text that is written: `human`, `compact` (lists of records with scalar fields as tables, for LLMs) or `canonical` |
 | `nova.max-body-size` | `10MB` | Largest NOVA body that is read, in requests and in client responses. Longer bodies are refused before parsing: HTTP 413 on the server, a `PayloadTooLargeException` in clients |
+
+### Schemas
+
+Annotate a request body class with the schema it must satisfy:
+
+```kotlin
+@NovaSchema("schemas/deployment.novs")          // classpath resource; `type = "Name"` picks a definition other than @root
+data class Deployment(val serviceName: String, val replicas: Int, val status: Status, val deployedAt: Instant)
+```
+
+The converters then check the document's `@schema` reference (§6.7), resolve the document against the schema before binding (§6.3: `status: active` becomes `!active`, defaults are filled in), and answer a violation with 400 and a problem detail listing every issue with its path:
+
+```json
+{"title": "NOVA schema violation", "status": 400,
+ "issues": [{"path": "replicas", "message": "50 is outside @range(1..10)"}, {"path": "extra", "message": "unknown field"}]}
+```
+
+Without Spring: `Schema.parse(text).resolve(value)` throws `SchemaViolationException` with the same issues; `validate` returns them, `resolvePartial` checks one configuration layer, and `Compatibility.checkVersions(old, new)` applies the release rules.
 
 ## Jackson
 
@@ -77,7 +96,7 @@ NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 
 ## Conformance
 
-`novafile-core` passes the `text/` and `binary/` directories of the conformance suite, and every writer profile and the binary encoder are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags); both checks are skipped when absent.
+`novafile-core` passes the `text/` and `binary/` directories of the conformance suite, `novafile-schema` the `schema/` and `schema-versions/` directories, and every writer profile and the binary encoder are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags); both checks are skipped when absent.
 
 ```sh
 ./mvnw verify
@@ -85,7 +104,7 @@ NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 
 ## Not yet supported
 
-- Schemas (§6), queries and patches (§7), templates (§9), text and binary streams (§4.11, §5.5) and the positional profile (§4.12).
+- Templates (§9), the positional profile (§4.12), schema catalogs (§6.9) and imports other than the bundled `std`, schemas as data (§6.8).
 - Document-preserving editing: comments and spellings are not kept.
 - Spring WebFlux.
 - Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
@@ -93,4 +112,4 @@ NovaBinary.readFrame(NovaBinary.writeFrame(v, schema = "infrastructure@1.0.0"))
 
 ## License
 
-EUPL-1.2 OR MPL-2.0, like the reference implementation.
+EUPL-1.2 OR MPL-2.0, like the reference implementation. The bundled standard library schemas (`novafile-schema`, `std-*.novs`) are copied from the specification's meta-schemas and are Apache-2.0.

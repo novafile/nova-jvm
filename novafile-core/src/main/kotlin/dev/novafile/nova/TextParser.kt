@@ -215,6 +215,12 @@ internal class TextParser(private val src: String) {
     // Flow values
     // ------------------------------------------------------------------
 
+    /** One flow value at the start of the source, and the number of characters it took. */
+    fun flowPrefix(): Pair<Value, Int> = flow() to pos
+
+    /** One quoted string at the start of the source, and the number of characters it took. */
+    fun quotedPrefix(): Pair<String, Int> = quoted() to pos
+
     fun flow(): Value = nested {
         when (peek()) {
             EOF -> fail("expected a value")
