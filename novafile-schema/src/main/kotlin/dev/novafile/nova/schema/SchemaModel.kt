@@ -200,7 +200,7 @@ class Schema internal constructor(
     fun def(name: String): Def? = defs[name] ?: imported[name]
 
     /** Follow aliases from [t] to a type that is not an alias, and its definition if it names a record or enum. */
-    internal fun deref(t: TypeRef): Pair<TypeRef, Def?> {
+    fun deref(t: TypeRef): Pair<TypeRef, Def?> {
         var cur = t
         repeat(64) {
             val k = cur.kind as? TypeKind.NamedType ?: return cur to null
