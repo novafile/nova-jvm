@@ -26,6 +26,17 @@ sealed class SealException(message: String) : RuntimeException(message) {
     /** A malformed `@seal` line, key or payload. */
     class Format(why: String) : SealException("malformed sealed data: $why")
 
+    /** A suite 2 value at [path] names another data key than the document's: [found] instead of [expected]. */
+    class OtherKey(val path: String, val found: String, val expected: String) : SealException(
+        "sealed value at $path was sealed under another data key ($found; this document's is $expected): a branch merged after a rotation, " +
+            "or a value copied from another document; seal it again from its clear value",
+    )
+
+    /** A write-only (suite 3) value at [path] that no identity given opens. */
+    class WriteOnly(val path: String) : SealException(
+        "sealed value at $path was written for the age recipients only; open the document with an age identity, or seal it again with one",
+    )
+
     /** A key provider failed. */
     class Provider(why: String) : SealException("key provider: $why")
 
@@ -50,6 +61,9 @@ sealed class SealException(message: String) : RuntimeException(message) {
     class ReferenceFailed(why: String) : SealException(why)
 }
 
+/** The text of a key id: `k:` and its bytes in base64url. */
+internal fun keyIdText(id: ByteArray): String = "k:" + Base64.getUrlEncoder().withoutPadding().encodeToString(id)
+
 /** A 256-bit data key. Its `toString` never shows the key. */
 class DataKey private constructor(private val key: ByteArray) {
     /** A copy of the key's 32 bytes, to wrap them for a recipient. */
@@ -61,10 +75,11 @@ class DataKey private constructor(private val key: ByteArray) {
      * A short public name of this key, `k:` and 16 base64url characters of a SHA-256 over it: tools pin it to notice
      * when a document's key was replaced. It reveals nothing about the key.
      */
-    fun id(): String {
-        val d = MessageDigest.getInstance("SHA-256").apply { update("nova-data-key-id/1\u0000".toByteArray()) }.digest(key)
-        return "k:" + Base64.getUrlEncoder().withoutPadding().encodeToString(d.copyOf(12))
-    }
+    fun id(): String = keyIdText(idBytes())
+
+    /** The 12 bytes of [id], which suite 2 payloads carry. */
+    internal fun idBytes(): ByteArray =
+        MessageDigest.getInstance("SHA-256").apply { update("nova-data-key-id/1\u0000".toByteArray()) }.digest(key).copyOf(Seal.KEY_ID_LEN)
 
     override fun equals(other: Any?) = other is DataKey && MessageDigest.isEqual(other.key, key)
     override fun hashCode() = key.contentHashCode()

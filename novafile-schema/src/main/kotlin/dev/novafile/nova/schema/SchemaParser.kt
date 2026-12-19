@@ -38,7 +38,7 @@ internal class SchemaParser(private val src: String) {
                     raw.startsWith("@nova ") -> {
                         if (name != null || root != null || defs.isNotEmpty() || sawExtension || imports.isNotEmpty() || sawNova) fail(i, "@nova must be the first directive")
                         val v = raw.removePrefix("@nova ").trim()
-                        if (v != "0.1") fail(i, "this schema requires NOVA $v, but this implementation supports NOVA 0.1")
+                        if (v != "0.1" && v != "0.2") fail(i, "this schema requires NOVA $v, but this implementation supports NOVA 0.1 and 0.2")
                         sawNova = true
                         i++
                     }

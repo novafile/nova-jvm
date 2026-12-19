@@ -39,8 +39,42 @@ class Sources @JvmOverloads constructor(
     fun open(directives: List<Directive>, v: Value, schema: Schema): Value {
         val st = Seal.stanzas(directives)
         // With @seal lines and nothing sealed, someone may have replaced every secret: unseal checks.
-        val opened = if (st.isEmpty() && !v.containsSealed()) v else Seal.unseal(v, schema, Seal.unwrapKey(st, identities))
+        // The identities also open write-only values (proposal 0012.4.4).
+        val opened = if (st.isEmpty() && !v.containsSealed()) v else Seal.unsealWith(v, schema, Seal.unwrapKey(st, identities), identities)
         return References.resolve(opened, schema, ::fetch)
+    }
+
+    companion object {
+        /**
+         * The sources a process configures through its environment, as `nvf` reads them: identities from `NOVA_IDENTITY`
+         * (an age identity, or the path of an identity file) and a passphrase from `NOVA_PASSPHRASE` or
+         * `NOVA_PASSPHRASE_FILE` (`NOVA_PASSPHRASE_PATH`); `@file` under `NOVA_SECRETS_DIR`; `@env` from [env]. The user's
+         * own identity file is never read implicitly: a process gets a key only when it is given one. Throws
+         * [SealException] for an identity that does not parse or a file that cannot be read.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun fromEnvironment(env: Map<String, String> = System.getenv()): Sources {
+            val identities = ArrayList<Identity>()
+            env["NOVA_IDENTITY"]?.takeIf { it.isNotBlank() }?.let { v ->
+                val text = if (v.contains("AGE-SECRET-KEY-")) v else read(Path.of(v.trim()), "NOVA_IDENTITY")
+                identities.add(AgeIdentity.parse(text))
+            }
+            val passphrase = env["NOVA_PASSPHRASE"]?.takeIf { it.isNotEmpty() }
+                ?: (env["NOVA_PASSPHRASE_FILE"] ?: env["NOVA_PASSPHRASE_PATH"])?.takeIf { it.isNotBlank() }?.let {
+                    References.withoutNewline(read(Path.of(it.trim()), "NOVA_PASSPHRASE_FILE"))
+                }
+            passphrase?.let { identities.add(PassphraseKey(it)) }
+            val secrets = env["NOVA_SECRETS_DIR"]?.takeIf { it.isNotBlank() }?.let { Path.of(it.trim()) }
+            return Sources(identities, secrets, env)
+        }
+
+        /** The text of the key file [p] that environment variable [name] names; the message never shows the content. */
+        private fun read(p: Path, name: String): String = try {
+            Files.readString(p)
+        } catch (e: IOException) {
+            throw SealException.Provider("$name: cannot read the file it names (${e.javaClass.simpleName})")
+        }
     }
 
     /** The text [r] refers to, from the secrets directory or the environment. Throws [IOException] saying why, never the content. */

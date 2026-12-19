@@ -35,7 +35,10 @@ class Document private constructor(val src: String, val value: Value, val stanza
     }
 
     /** The stored value with its sealed values opened, clear values kept. */
-    fun clear(schema: Schema, key: DataKey): Value = Seal.unsealAllowingClear(value, schema, key)
+    fun clear(schema: Schema, key: DataKey): Value = clearWith(schema, key, emptyList())
+
+    /** As [clear], opening write-only values with [identities]. */
+    fun clearWith(schema: Schema, key: DataKey, identities: List<Identity>): Value = Seal.unsealAllowingClearWith(value, schema, key, identities)
 
     /** [clear] sealed again, keeping the ciphertext of every value that did not change. */
     fun reseal(schema: Schema, clear: Value, key: DataKey): Value {
@@ -47,33 +50,63 @@ class Document private constructor(val src: String, val value: Value, val stanza
      * The stored value with [new] at [path], sealed. Throws [SealException.Unclassified] if the schema does not classify
      * [path], so the value would be stored in clear, and [SealException.NoPlace] if [path] reaches no place.
      */
-    fun set(schema: Schema, key: DataKey, path: NovaPath, new: Value): Value {
-        val clear = clear(schema, key)
-        val parent = NovaPath(path.segments.dropLast(1))
-        val last = path.segments.lastOrNull() ?: throw SealException.NoPlace(path.toString())
-        // Records and maps gain an entry; elsewhere the place must exist.
-        val target = parent.find(clear)
-        val updated = when {
-            target is RecordValue && last is Segment.Field -> Seal.replaceAt(clear, parent) { RecordValue(LinkedHashMap(target.fields).apply { put(last.name, new) }) }
-            target is MapValue && (last is Segment.Key || last is Segment.Field) -> {
-                val k = if (last is Segment.Key) last.value else StringValue((last as Segment.Field).name)
-                Seal.replaceAt(clear, parent) { MapValue(target.entries.filter { it.first != k } + (k to new)) }
-            }
-            else -> Seal.replaceAt(clear, path) { new }
-        }
-        val sealed = reseal(schema, updated, key)
+    fun set(schema: Schema, key: DataKey, path: NovaPath, new: Value): Value = setWith(schema, key, emptyList(), path, new)
+
+    /** As [set], opening write-only values with [identities] first. */
+    fun setWith(schema: Schema, key: DataKey, identities: List<Identity>, path: NovaPath, new: Value): Value {
+        val sealed = reseal(schema, setAt(clearWith(schema, key, identities), path, new), key)
         // Sealed, or inside a sealed value, where the path no longer reaches.
         if (path.find(sealed)?.let { it.asSealed() == null } == true) throw SealException.Unclassified(path.toString())
         return sealed
     }
 
     /**
-     * The document text with [value] as its body and [stanzas] as its `@seal` lines. The header of [layout] (or of this
-     * document) is kept; the body is written in the human profile, so comments in it are not kept.
+     * The stored value with [new] at [path], sealed for [recipients] without the data key (suite 3, proposal 0012.4.4):
+     * for writers that may replace a secret but not read the others. Only [new] is checked against its type. Throws
+     * [SealException.NoPlace], [SealException.Unclassified] if the document would not seal a value there, and
+     * [SealException.Invalid] if [new] does not fit.
+     */
+    fun setWriteOnly(schema: Schema, path: NovaPath, new: Value, recipients: List<Recipient>): Value {
+        val placed = setAt(value, path, new)
+        // Validation checks the clear value at its place; sealed values elsewhere pass.
+        schema.validate(placed).takeIf { it.isNotEmpty() }?.let { throw SealException.Invalid(it) }
+        val target = path.find(placed)
+        // The same place, however the path names it (`[1]` or `[id=web]`).
+        val place = Seal.sealingPlaces(placed, schema, Seal.sealsPersonal(value, schema)).firstOrNull { it.path.find(placed) === target && target != null }
+            ?: throw SealException.Unclassified(path.toString())
+        return Seal.replaceAt(placed, place.path) { Seal.sealValueWriteOnly(it, schema, place.stable, recipients) }
+    }
+
+    /** [root] with [new] at [path]: records and maps gain an entry; elsewhere the place must exist. */
+    private fun setAt(root: Value, path: NovaPath, new: Value): Value {
+        val parent = NovaPath(path.segments.dropLast(1))
+        val last = path.segments.lastOrNull() ?: throw SealException.NoPlace(path.toString())
+        val target = parent.find(root)
+        return when {
+            target is RecordValue && last is Segment.Field -> Seal.replaceAt(root, parent) { RecordValue(LinkedHashMap(target.fields).apply { put(last.name, new) }) }
+            target is MapValue && (last is Segment.Key || last is Segment.Field) -> {
+                val k = if (last is Segment.Key) last.value else StringValue((last as Segment.Field).name)
+                Seal.replaceAt(root, parent) { MapValue(target.entries.filter { it.first != k } + (k to new)) }
+            }
+            else -> Seal.replaceAt(root, path) { new }
+        }
+    }
+
+    /**
+     * The document text with [value] as its body and [stanzas] as its `@seal` lines, in the layout of [layout] (or of
+     * this document): its header is kept, and where only values changed (sealing, replacing a value) so are the body's
+     * comments and layout ([NovaText.rewrite]). Otherwise the body is written anew in the human profile.
      */
     @JvmOverloads
     fun render(value: Value, stanzas: List<Stanza>, layout: String? = null): String {
-        val header = Seal.withSealLines(layout ?: src, stanzas)
+        val base = layout ?: src
+        val kept = try {
+            NovaText.rewrite(base, value)
+        } catch (_: NovaException) {
+            null
+        }
+        kept?.let { return Seal.withSealLines(it, stanzas) }
+        val header = Seal.withSealLines(base, stanzas)
         val lines = Regex("(?<=\n)").split(header).filter { it.isNotEmpty() }
         val head = lines.takeWhile { it.trimEnd().isEmpty() || it.startsWith("#") || it.startsWith("@") }.joinToString("")
         return head + NovaText.write(value)

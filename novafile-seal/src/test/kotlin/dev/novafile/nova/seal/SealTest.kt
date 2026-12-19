@@ -95,6 +95,57 @@ class SealTest {
     }
 
     @Test
+    fun payloadsNameTheirKeyAndHideShortLengths() {
+        val key = DataKey.generate()
+        val p = NovaPath.parse("token")
+        val short = Seal.sealValue(StringValue("a"), schema, p, key).asSealed()!!
+        val longer = Seal.sealValue(StringValue("abcdefghijklmnop"), schema, p, key).asSealed()!!
+        assertEquals(1 + 12 + 24 + 32 + 16, short.size)
+        assertEquals(short.size, longer.size)
+        assertEquals(Seal.SUITE_KEYED_PADDED, Seal.payloadSuite(short))
+        assertEquals(key.id(), Seal.payloadKeyId(short))
+        val other = assertThrows<SealException.OtherKey> { Seal.unsealValue(short, schema, p, DataKey.generate()) }
+        assertEquals(key.id(), other.found)
+        assertEquals(StringValue("a"), Seal.unsealValue(short, schema, p, key))
+    }
+
+    @Test
+    fun writeOnlyValuesOpenWithAnIdentityAndAreResealed() {
+        val key = DataKey.generate()
+        val (meText, me) = AgeIdentity.generate()
+        val (_, other) = AgeIdentity.generate()
+        val sealed = Seal.seal(NovaText.parse("token: a\nnote: n\n"), schema, key, false)
+        val doc = Document.parse(Document.parse("@schema acme.test/s@1.0.0\nnote: n\n").render(sealed, listOf(me.wrap(key))))
+        val written = doc.setWriteOnly(schema, NovaPath.parse("token"), StringValue("b"), listOf(other, me))
+        val payload = at(written, "token")!!.asSealed()!!
+        assertEquals(Seal.SUITE_WRITE_ONLY, Seal.payloadSuite(payload))
+        assertThrows<SealException.WriteOnly> { Seal.unseal(written, schema, key) }
+        val id = AgeIdentity.parse(meText)
+        assertEquals(StringValue("b"), at(Seal.unsealWith(written, schema, key, listOf(id)), "token"))
+        assertThrows<SealException.Unclassified> { doc.setWriteOnly(schema, NovaPath.parse("note"), StringValue("x"), listOf(me)) }
+
+        val resealed = Document.parse(doc.render(written, doc.stanzas)).let { d -> d.reseal(schema, d.clearWith(schema, key, listOf(id)), key) }
+        assertEquals(Seal.SUITE_KEYED_PADDED, Seal.payloadSuite(at(resealed, "token")!!.asSealed()!!))
+    }
+
+    @Test
+    fun renderKeepsBodyComments() {
+        val key = DataKey.generate()
+        val src = "@schema acme.test/s@1.0.0\n\n# the token\ntoken: a   # rotate monthly\nnote: n\n"
+        val doc = Document.parse(src)
+        val out = doc.render(Seal.seal(doc.value, schema, key, false), listOf(PassphraseKey("p").wrap(key)))
+        assertTrue(out.contains("# the token\ntoken: @sealed(\"") && out.contains("\")   # rotate monthly\nnote: n\n"), out)
+        assertEquals(StringValue("a"), at(Seal.unseal(NovaText.parse(out), schema, key), "token"))
+    }
+
+    @Test
+    fun sealingUpdatesANova01Declaration() {
+        val st = Stanza("age", body = byteArrayOf(1, 2, 3), label = "age1x")
+        assertEquals("@nova 0.2\n@schema a.b/c@1.0.0\n@seal age AQID age1x\nx: 1\n", Seal.withSealLines("@nova 0.1\n@schema a.b/c@1.0.0\nx: 1\n", listOf(st)))
+        assertEquals("@nova 0.1\nx: 1\n", Seal.withSealLines("@nova 0.1\nx: 1\n", emptyList()))
+    }
+
+    @Test
     fun clearValuesInASealedDocumentAreRefused() {
         val key = DataKey.generate()
         val sealed = Seal.seal(NovaText.parse("token: t0p\n"), schema, key, false)

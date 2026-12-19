@@ -60,9 +60,13 @@ class SealConformanceTest {
             val schema = Schema.parse(File(d, "schema.novs").readText())
             val doc = NovaText.parse(File(d, "doc.nova").readText())
             val key = DataKey.of(HexFormat.of().parseHex(File(d, "key.hex").readText().trim()))
-            check(d, { Seal.unseal(doc, schema, key) }) { x ->
+            // Write-only values (suite 3) open with the age identity in `identity.txt`.
+            val identities = File(d, "identity.txt").takeIf { it.exists() }?.let { listOf(AgeIdentity.parse(it.readText().trim())) } ?: emptyList()
+            check(d, { Seal.unsealWith(doc, schema, key, identities) }) { x ->
                 when (x) {
                     is SealException.Decrypt -> "decrypt" to x.message!!
+                    is SealException.OtherKey -> "other-key" to x.message!!
+                    is SealException.WriteOnly -> "write-only" to x.message!!
                     is SealException.Invalid -> "invalid" to x.message!!
                     is SealException.Unplaced -> "unplaced" to x.message!!
                     is SealException.Clear -> "clear" to x.message!!
