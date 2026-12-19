@@ -18,7 +18,7 @@ Requires Java 17+. Built against Spring Boot 4.2 (Jackson 3.1, Kotlin 2.4).
 <dependency>
   <groupId>dev.novafile</groupId>
   <artifactId>novafile-spring-boot-starter</artifactId>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 
