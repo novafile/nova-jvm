@@ -8,7 +8,7 @@ Kotlin and Java support for **NOVA** (Notation for Objects, Values & Agents): th
 | `novafile-schema` | Schemas (§6): the `.novs` language, schema-directed resolution and validation with issue paths, partial validation, fingerprints, compatibility and SemVer release checks, the bundled `novafile.dev/std` library. `@pattern` runs on RE2J, in linear time. `@secret` and `@personal` classes (proposal 0009) with classification paths. |
 | `novafile-seal` | Sealed values (proposal 0012) and `@file`/`@env` references (proposal 0013): seal, unseal and edit classified values with age (post-quantum and X25519), passphrase (Argon2id) and pre-shared keys, and fetch references at load time. On Bouncy Castle. |
 | `novafile-jackson` | `NovaMapper` and `NovaModule`: bind Java and Kotlin objects to NOVA text and frames with Jackson 3. |
-| `novafile-spring-boot-starter` | Auto-configuration: a `NovaMapper` bean and HTTP message converters for Spring MVC. |
+| `novafile-spring-boot-starter` | Auto-configuration: a `NovaMapper` bean, HTTP message converters for Spring MVC, and `application.nova` configuration with sealed values. |
 
 Requires Java 17+. Built against Spring Boot 4.2 (Jackson 3.1, Kotlin 2.4).
 
@@ -42,6 +42,12 @@ The `NovaMapper` bean is derived from the application's Jackson `JsonMapper`, so
 | --- | --- | --- |
 | `nova.profile` | `human` | Layout of NOVA text that is written: `human`, `compact` (lists of records with scalar fields as tables, for LLMs) or `canonical` |
 | `nova.max-body-size` | `10MB` | Largest NOVA body that is read, in requests and in client responses. Longer bodies are refused before parsing: HTTP 413 on the server, a `PayloadTooLargeException` in clients |
+
+### Configuration
+
+`application.nova` (and `application-PROFILE.nova`) load like `application.yaml`. A schema next to it, `application.novs` (for a profile document also `application-PROFILE.novs`), checks the document and fills in its defaults before Spring binds it. Records become dotted names, lists indexes (`servers[0].host`), unit variants their tag, durations ISO-8601.
+
+Sealed values and `@file`/`@env` references open at startup, before binding, with the keys the process environment names: `NOVA_IDENTITY` (an age identity, or the path of an identity file), `NOVA_PASSPHRASE` or `NOVA_PASSPHRASE_FILE`, and `NOVA_SECRETS_DIR` for `@file`. That needs the schema (it says what is classified) and the dependency `dev.novafile:novafile-seal`. The user's own identity file is never read implicitly; for local runs, point `NOVA_IDENTITY` at it.
 
 ### Schemas
 
@@ -131,7 +137,7 @@ NovaLines.read(text, schema.positional())          // positional mode (§4.12) n
 
 ## Sealed values and references
 
-Classified values can be stored encrypted in the document itself, so `grep`, commits and backups never see them in clear. The schema decides what is sealed: every `@secret` value, and `@personal` ones on request. Each value is encrypted under the document's data key, bound to the schema name and its path; the data key is wrapped for each recipient in `@seal` lines. Documents sealed by `nvf seal` open here, and the reverse.
+Classified values can be stored encrypted in the document itself, so `grep`, commits and backups never see them in clear. The schema decides what is sealed: every `@secret` value, and `@personal` ones on request. Each value is padded, encrypted under the document's data key and bound to the schema name and its path; its payload names the key's id, so a value sealed under another key fails as `SealException.OtherKey`. The data key is wrapped for each recipient in `@seal` lines. Documents sealed by `nvf seal` open here, and the reverse; values written by nova 0.8.4 (suite 1) still open.
 
 ```kotlin
 val doc = Document.parse(text)
@@ -154,11 +160,22 @@ val parsed = NovaText.parseDocument(text)
 val app = schema.resolve(sources.open(parsed.directives, parsed.value, schema))
 ```
 
+`Sources.fromEnvironment()` takes them from `NOVA_IDENTITY`, `NOVA_PASSPHRASE`/`NOVA_PASSPHRASE_FILE` and `NOVA_SECRETS_DIR`, as `nvf` does.
+
+Someone who may replace a secret without reading the others seals it write-only, for age recipients and without the data key; readers open it with their identity, and the next keyed `reseal` turns it into an ordinary sealed value:
+
+```kotlin
+val next = doc.setWriteOnly(schema, NovaPath.parse("token"), StringValue("…"), listOf(AgeRecipient.parse("age1pq1…")))
+val clear = Seal.unsealWith(next, schema, key, listOf(identity))
+```
+
+Sealed values need NOVA 0.2: a document that declares `@nova 0.1` cannot hold them, and `Seal.withSealLines` updates the declaration. Binary frames carry the `@seal` lines (`NovaFrame.seal`).
+
 Error messages never contain a secret or fetched text. `AgeIdentity.generate()` makes a post-quantum identity; `AgeRecipient.parseRecipients` reads a recipients file and refuses secret keys in it.
 
 ## Conformance
 
-`novafile-core` passes the `text/`, `binary/`, `query/` and `patch/` directories of the conformance suite, `novafile-schema` the `schema/`, `schema-versions/`, `lines/` and `streams/` directories, `novafile-seal` the `sealed/` and `references/` directories, and every writer profile, the binary encoder and the NOVA Lines and stream writers are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags; 0.8.4 or newer to cross-check sealing in both directions, with throwaway keys); both checks are skipped when absent.
+`novafile-core` passes the `text/`, `binary/`, `query/` and `patch/` directories of the conformance suite, `novafile-schema` the `schema/`, `schema-versions/`, `lines/` and `streams/` directories, `novafile-seal` the `sealed/` and `references/` directories, and every writer profile, the binary encoder and the NOVA Lines and stream writers are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags; 0.9.0 or newer to cross-check sealing in both directions, with throwaway keys); both checks are skipped when absent.
 
 ```sh
 ./mvnw verify
@@ -168,7 +185,7 @@ Error messages never contain a secret or fetched text. `AgeIdentity.generate()` 
 
 - Templates (§9), positional documents outside streams (§4.12), `---` multi-document text streams (§4.11), schema catalogs (§6.9) and imports other than the bundled `std`, schemas as data (§6.8), diffs (§7.6, optional) and result envelopes (§8.2).
 - Record streams: the `tree:` root after `@end` is kept but not verified, and shared dictionaries (`SHARED_DICT`), `!index` and `!locator` frames are not handled.
-- Document-preserving editing: comments and spellings are not kept. `Document.render` keeps the header (comments and directives before the body) but writes the body anew.
+- Document-preserving editing of structure: `NovaText.rewrite` and `Document.render` keep comments, layout and spellings when only values change (sealing, replacing a value), but a change of structure (a new key, a removed list item, a new block value) writes the body anew; the header is kept either way.
 - Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
 - On JDK 17 and 18, `Double.toString` is not always the shortest round-trip spelling, so canonical text of some floats can differ from the reference (the value is the same).
 

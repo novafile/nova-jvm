@@ -27,6 +27,43 @@ object NovaText {
     @JvmStatic
     fun parseDocument(text: String): NovaDocument = TextParser(text).document()
 
+    /**
+     * [src] with its body changed to [value], keeping comments, blank lines, layout and the spelling of every value
+     * that did not change: each changed value is written in flow syntax where the old one stood. That works where the
+     * old value was written inline (on one line) and the structure around it is the same (records with the same keys
+     * in the same order, lists of the same length), as when values are sealed or replaced. Returns null otherwise; the
+     * caller then writes the body anew ([write]). Throws [NovaException] if [src] does not parse.
+     */
+    @JvmStatic
+    fun rewrite(src: String, value: Value): String? {
+        val p = TextParser(src).apply { spans = java.util.IdentityHashMap() }
+        val old = p.document().value
+        val spans = p.spans!!
+        val edits = ArrayList<Triple<Int, Int, String>>()
+        fun diff(a: Value, b: Value): Boolean {
+            if (a == b) return true
+            val mark = edits.size
+            fun each(xs: List<Value>, ys: List<Value>) = xs.size == ys.size && xs.indices.all { diff(xs[it], ys[it]) }
+            val same = when {
+                a is RecordValue && b is RecordValue -> a.fields.keys.toList() == b.fields.keys.toList() && a.fields.keys.all { diff(a[it]!!, b[it]!!) }
+                a is ListValue && b is ListValue -> each(a.items, b.items)
+                a is TupleValue && b is TupleValue -> each(a.items, b.items)
+                a is MapValue && b is MapValue -> a.entries.map { it.first } == b.entries.map { it.first } && each(a.entries.map { it.second }, b.entries.map { it.second })
+                else -> null
+            }
+            // A container written inline is replaced whole; one written as a block must keep its shape.
+            if (same == true) return true
+            while (edits.size > mark) edits.removeAt(edits.size - 1)
+            val at = spans[a]?.takeIf { it.size == 2 } ?: return false
+            edits.add(Triple(at[0], at[1], flow(b)))
+            return true
+        }
+        if (!diff(old, value)) return null
+        val out = StringBuilder(src)
+        for ((start, end, text) in edits.sortedByDescending { it.first }) out.replace(start, end, text)
+        return out.toString()
+    }
+
     /** Render [value] as a document body. */
     @JvmStatic
     @JvmOverloads

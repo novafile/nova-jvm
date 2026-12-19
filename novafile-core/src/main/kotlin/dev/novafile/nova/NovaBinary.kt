@@ -12,9 +12,10 @@ import java.util.zip.CRC32
 
 /**
  * A frame (§5.4). [meta] frames (flag `0x20`, proposal 0002) carry stream-control values such as `!header` and
- * `!end` rather than data.
+ * `!end` rather than data. [seal] holds the arguments of the document's `@seal` lines (flag `0x40`, proposal 0012),
+ * which hold the data key of its sealed values.
  */
-data class NovaFrame @JvmOverloads constructor(val value: Value, val schema: String? = null, val flags: Int = 0) {
+data class NovaFrame @JvmOverloads constructor(val value: Value, val schema: String? = null, val flags: Int = 0, val seal: List<String> = emptyList()) {
     val meta: Boolean get() = flags and NovaBinary.FLAG_META != 0
 }
 
@@ -54,7 +55,10 @@ object NovaBinary {
     const val FLAG_TABLES = 0x10
     /** Frame flag (proposal 0002): the payload is a stream-control value, not a data record. */
     const val FLAG_META = 0x20
-    private const val KNOWN_FLAGS = 0x3F
+
+    /** Frame flag: the document's `@seal` lines follow the schema reference (proposal 0012.4.5). */
+    const val FLAG_SEAL = 0x40
+    private const val KNOWN_FLAGS = 0x7F
     /** The largest frame payload read: 64 MiB. */
     const val MAX_PAYLOAD = 64 shl 20
 
@@ -86,15 +90,19 @@ object NovaBinary {
         return v
     }
 
-    /** Wrap [value] in a frame, canonical or compact, with an optional schema reference and CRC-32; [meta] marks a stream-control frame. */
+    /**
+     * Wrap [value] in a frame, canonical or compact, with an optional schema reference and CRC-32; [meta] marks a
+     * stream-control frame, and [seal] holds the arguments of the document's `@seal` lines.
+     */
     @JvmStatic
     @JvmOverloads
-    fun writeFrame(value: Value, schema: String? = null, canonical: Boolean = false, crc32: Boolean = true, meta: Boolean = false): ByteArray {
+    fun writeFrame(value: Value, schema: String? = null, canonical: Boolean = false, crc32: Boolean = true, meta: Boolean = false, seal: List<String> = emptyList()): ByteArray {
         val payload = if (canonical) canonical(value) else encode(value)
         var flags = if (canonical) FLAG_CANONICAL else FLAG_DEDUPE or FLAG_TABLES
         if (schema != null) flags = flags or FLAG_SCHEMA
         if (crc32) flags = flags or FLAG_CRC32
         if (meta) flags = flags or FLAG_META
+        if (seal.isNotEmpty()) flags = flags or FLAG_SEAL
         val out = Buf()
         out.bytes(MAGIC)
         out.byte(0x01)
@@ -103,6 +111,14 @@ object NovaBinary {
             val s = schema.toByteArray(Charsets.UTF_8)
             out.varint(s.size.toLong())
             out.bytes(s)
+        }
+        if (seal.isNotEmpty()) {
+            out.varint(seal.size.toLong())
+            for (line in seal) {
+                val l = line.toByteArray(Charsets.UTF_8)
+                out.varint(l.size.toLong())
+                out.bytes(l)
+            }
         }
         out.varint(payload.size.toLong())
         out.bytes(payload)
@@ -158,6 +174,7 @@ object NovaBinary {
         val flags = d.byte()
         if (flags and KNOWN_FLAGS.inv() != 0) throw NovaException("unknown frame flags 0x%02X".format(java.util.Locale.ROOT, flags), offset = at + 5)
         val schema = if (flags and FLAG_SCHEMA != 0) d.literal(d.count()) else null
+        val seal = if (flags and FLAG_SEAL != 0) List(d.count()) { d.literal(d.count()) } else emptyList()
         val len = d.count()
         if (len > MAX_PAYLOAD) throw NovaException("payload length $len exceeds $MAX_PAYLOAD", offset = d.pos)
         val start = d.pos
@@ -172,7 +189,7 @@ object NovaBinary {
         val value = payload.value()
         if (payload.pos != start + len) throw NovaException("payload length does not match value", offset = payload.pos)
         if (flags and FLAG_CRC32 != 0) end += 4
-        return NovaFrame(value, schema, flags) to end
+        return NovaFrame(value, schema, flags, seal) to end
     }
 
     private fun matchesMagic(b: ByteArray, at: Int) = (0 until 4).all { b[at + it] == MAGIC[it] }

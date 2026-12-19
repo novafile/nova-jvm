@@ -12,7 +12,7 @@
 
   <artifactId>novafile-spring-boot-starter</artifactId>
   <name>novafile-spring-boot-starter</name>
-  <description>Spring Boot auto-configuration: NOVA HTTP message converters for Spring MVC and RestClient.</description>
+  <description>Spring Boot auto-configuration: NOVA HTTP message converters for Spring MVC and RestClient, and application.nova configuration with sealed values.</description>
 
   <dependencies>
     <dependency>
@@ -22,6 +22,12 @@
     <dependency>
       <groupId>dev.novafile</groupId>
       <artifactId>novafile-schema</artifactId>
+    </dependency>
+    <!-- Opens sealed values and @file/@env references in application.nova; add it to use them. -->
+    <dependency>
+      <groupId>dev.novafile</groupId>
+      <artifactId>novafile-seal</artifactId>
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>

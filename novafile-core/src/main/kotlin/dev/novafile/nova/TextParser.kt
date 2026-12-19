@@ -11,6 +11,21 @@ data class NovaDocument(val directives: List<Directive>, val value: Value)
  * implementation's `novafile-text` parser without template support. Positions are UTF-16 indices.
  */
 internal class TextParser(private val src: String, start: Int = 0) {
+    /** The minor version a `@nova 0.x` directive declared; without one, the newest. */
+    private var declaredMinor: Int? = null
+
+    /**
+     * If set, the source range (start, end) of every value written inline (on one line: scalars, quoted strings, typed
+     * literals, flow collections, variants), keyed by the value object. A value object seen twice (a shared singleton)
+     * maps to an empty array: its place is ambiguous.
+     */
+    var spans: java.util.IdentityHashMap<Value, IntArray>? = null
+
+    private fun <V : Value> span(v: V, start: Int, end: Int): V {
+        spans?.let { m -> m[v] = if (m.containsKey(v)) IntArray(0) else intArrayOf(start, end) }
+        return v
+    }
+
     private var pos = start
     private var depth = 0
     private var bracketDepth = 0
@@ -274,7 +289,12 @@ internal class TextParser(private val src: String, start: Int = 0) {
     /** One quoted string at the parser's start, and the offset just past it. */
     fun quotedPrefix(): Pair<String, Int> = quoted() to pos
 
-    fun flow(): Value = nested {
+    fun flow(): Value {
+        val start = pos
+        return span(flowValue(), start, pos)
+    }
+
+    private fun flowValue(): Value = nested {
         when (peek()) {
             EOF -> fail("expected a value")
             '"'.code -> StringValue(quoted())
@@ -457,6 +477,7 @@ internal class TextParser(private val src: String, start: Int = 0) {
                 val arg = quoted()
                 skipWsMulti()
                 expect(')', "`)`")
+                if (name == "sealed" || name == "file" || name == "env") requireSealedVersion("@$name", start)
                 checked(start) { Scalars.typedLiteral(name, arg) }
             }
         }
@@ -629,7 +650,8 @@ internal class TextParser(private val src: String, start: Int = 0) {
         return when (peek()) {
             '|'.code -> blockString(parent)
             '!'.code -> {
-                val v = variantFlow() as VariantValue
+                val start = pos
+                val v = span(variantFlow() as VariantValue, start, pos)
                 if (v.payload == null) {
                     skipInlineWs()
                     if (atEolOrComment()) {
@@ -672,7 +694,7 @@ internal class TextParser(private val src: String, start: Int = 0) {
         if (colon >= 0) fail("`: ` inside a plain value is ambiguous; quote the string", start + colon)
         if (text.endsWith(':')) fail("a plain value cannot end with `:`; quote the string")
         if (text.any { Character.isISOControl(it) && it != '\t' }) fail("control character in plain value")
-        val v = checked(start) { Scalars.classify(text) }
+        val v = span(checked(start) { Scalars.classify(text) }, start, start + text.length)
         pos = lineEnd
         if (peek() == '\n'.code) pos++
         return v
@@ -838,9 +860,13 @@ internal class TextParser(private val src: String, start: Int = 0) {
                     if (directives.isNotEmpty()) fail("@nova must be the first directive", dpos)
                     val arg = restOfLineArg()
                     checkVersion(arg, dpos)
+                    declaredMinor = arg.substringAfter('.').toInt()
                     directives.add(Directive(name, arg))
                 }
-                name in DATA_DIRECTIVES || name.startsWith("x-") -> directives.add(Directive(name, restOfLineArg()))
+                name in DATA_DIRECTIVES || name.startsWith("x-") -> {
+                    if (name == "seal") requireSealedVersion("@seal", dpos)
+                    directives.add(Directive(name, restOfLineArg()))
+                }
                 name == "template" || name == "param" || name == "let" || name == "import" ->
                     fail("this is a @template document; render it first", dpos)
                 else -> fail("unknown directive @$name", dpos)
@@ -849,14 +875,22 @@ internal class TextParser(private val src: String, start: Int = 0) {
         return NovaDocument(directives, body())
     }
 
-    /** `MAJOR.MINOR` without leading zeros; while the major version is 0, the minor must match exactly (§13.1). */
+    /**
+     * `MAJOR.MINOR` without leading zeros; while the major version is 0, the minor must match exactly (§13.1). NOVA 0.2
+     * readers accept 0.1 documents, which must not use what 0.2 added (proposal 0012.10).
+     */
     private fun checkVersion(arg: String, at: Int) {
         val parts = arg.split('.')
         val ok = parts.size == 2 && parts.all { it.isNotEmpty() && it.all(Char::isDigit) && !(it.length > 1 && it.startsWith("0")) }
         if (!ok) fail("invalid language version \"$arg\" (expected MAJOR.MINOR, e.g. 0.1)", at)
-        if (parts[0] != "0" || parts[1] != "1") {
-            fail("this document requires NOVA $arg, but this implementation supports NOVA 0.1", at)
+        if (parts[0] != "0" || (parts[1] != "1" && parts[1] != "2")) {
+            fail("this document requires NOVA $arg, but this implementation supports NOVA 0.1 and 0.2", at)
         }
+    }
+
+    /** Fails at [at] if the document declared a NOVA version before sealed values and references. */
+    private fun requireSealedVersion(what: String, at: Int) {
+        if ((declaredMinor ?: 2) < 2) fail("$what needs NOVA 0.2; declare @nova 0.2", at)
     }
 
     private fun body(): Value {

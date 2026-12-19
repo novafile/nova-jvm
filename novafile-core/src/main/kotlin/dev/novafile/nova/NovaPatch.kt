@@ -318,7 +318,7 @@ object NovaPatch {
                         }
                         name == "nova" -> {
                             if (seenHeader || base != null || schema != null) fail(start, "@nova must be the first directive")
-                            if (arg != "0.1") fail(start, "this patch requires NOVA $arg, but this implementation supports NOVA 0.1")
+                            if (arg != "0.1" && arg != "0.2") fail(start, "this patch requires NOVA $arg, but this implementation supports NOVA 0.1 and 0.2")
                         }
                         name == "base" -> base = arg
                         name == "schema" -> schema = arg
