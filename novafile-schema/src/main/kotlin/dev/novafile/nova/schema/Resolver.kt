@@ -15,6 +15,7 @@ import dev.novafile.nova.Numbers
 import dev.novafile.nova.Rational
 import dev.novafile.nova.RationalValue
 import dev.novafile.nova.RecordValue
+import dev.novafile.nova.Reference
 import dev.novafile.nova.Scalars
 import dev.novafile.nova.Segment
 import dev.novafile.nova.SetValue
@@ -38,14 +39,26 @@ class SchemaViolationException(val issues: List<Issue>) : RuntimeException(issue
  * Resolution applies exactly the lossless conversions of §6.3; issues are collected, not thrown.
  */
 internal class Resolver(private val schema: Schema, private val pass: Pass) {
-    enum class Pass(val applyDefaults: Boolean, val partial: Boolean) {
+    /**
+     * How a pass treats defaults and required fields, and how it names list elements. A stable pass names them by
+     * their single `@key` field (`[id=api]`), or as `[*]` without one, so that the paths survive inserts and
+     * reorders: the associated data of sealed values (proposal 0012).
+     */
+    enum class Pass(val applyDefaults: Boolean, val partial: Boolean, val stable: Boolean = false) {
         RESOLVE(true, false),
         VALIDATE(false, false),
         PARTIAL(false, true),
+        STABLE(false, false, true),
     }
 
     private val path = ArrayList<Segment>()
     private val issues = ArrayList<Issue>()
+
+    /** The classified values found so far (proposal 0009), in the order their checks finish; a failed union member takes its own back. */
+    private val classes = ArrayList<ClassMark>()
+
+    /** The strongest class of the value being checked or of a value containing it; messages then leave the value out. */
+    private var inside: Classification? = null
 
     /** Issues that are `@key` duplicates: they do not decide union membership. */
     private var keyed = 0
@@ -58,6 +71,15 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
         if (fuel <= 0) issues.add(Issue(NovaPath.ROOT, "resolution needs too much work; union members probably overlap"))
         return out to issues
     }
+
+    /** As [run], with the classified values. */
+    fun runClassified(v: Value, t: TypeRef): Triple<Value, List<Issue>, List<ClassMark>> {
+        val (out, issues) = run(v, t)
+        return Triple(out, issues, classes)
+    }
+
+    /** [detail], or `value` inside a classified value: messages must not show it (proposal 0009). */
+    private inline fun shown(detail: () -> String): String = if (inside != null) "value" else detail()
 
     private fun issue(m: String) {
         issues.add(Issue(NovaPath(path.toList()), m))
@@ -78,16 +100,37 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
             return v
         }
         depth++
+        val cls = schema.nodeClass(t)
+        val outer = inside
+        inside = Classification.max(outer, cls)
         try {
             return checkAt(v, t)
         } finally {
+            inside = outer
             depth--
+            if (cls != null) classes.add(ClassMark(NovaPath(path.toList()), cls))
         }
     }
 
     private fun checkAt(v: Value, t: TypeRef): Value {
         if (fuel <= 0) return v
         fuel--
+        // A sealed value (proposal 0012) stands for any value of a classified type; its shape is checked when it is
+        // unsealed. A union that is not classified itself gives it to its first classified member.
+        val union = schema.deref(t).first.kind is TypeKind.UnionType
+        if (v.asSealed() != null && (inside != null || !union)) {
+            if (inside == null) issue(SEALED_UNCLASSIFIED)
+            return v
+        }
+        // A reference (proposal 0013) stands for a value fetched at load time, checked then. `@env` may stand
+        // anywhere; `@file`, like a sealed value, only for a classified type.
+        v.asReference()?.let { r ->
+            val file = r is Reference.File
+            if (!file || inside != null || !union) {
+                if (file && inside == null) issue(FILE_UNCLASSIFIED)
+                return v
+            }
+        }
         if (v == NullValue && (t.nullable || t.kind == TypeKind.NullType || t.kind == TypeKind.AnyType)) return v
         val (rt, def) = schema.deref(t)
         if (v == NullValue && rt.nullable) return v
@@ -121,16 +164,28 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
     private fun union(v: Value, members: List<TypeRef>, shown: TypeRef): Value {
         val mark = issues.size
         val kmark = keyed
+        val cmark = classes.size
         val failures = ArrayList<List<Issue>>()
         for (m in members) {
             val r = check(v, m)
             if (issues.size - mark == keyed - kmark || fuel <= 0) return r
             failures.add(issues.subList(mark, issues.size).toList())
             while (issues.size > mark) issues.removeAt(issues.size - 1)
+            while (classes.size > cmark) classes.removeAt(classes.size - 1)
             keyed = kmark
         }
+        if (v.asSealed() != null) {
+            issue(SEALED_UNCLASSIFIED)
+            return v
+        }
+        if (v.asReference() != null) {
+            issue(FILE_UNCLASSIFIED)
+            return v
+        }
         val sb = StringBuilder()
-        if (v !is ListValue && v !is SetValue && v !is TupleValue && v !is MapValue && v !is RecordValue) sb.append(NovaText.flow(v)).append(' ')
+        // A near miss of a classified member must not show the value either.
+        val classified = inside != null || members.any { schema.typeClass(it) != null }
+        if (!classified && v !is ListValue && v !is SetValue && v !is TupleValue && v !is MapValue && v !is RecordValue) sb.append(NovaText.flow(v)).append(' ')
         sb.append("matches no member of ").append(shown)
         closest(v, members)?.let { i ->
             val base = path.size
@@ -193,7 +248,7 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
     private fun lexical(s: String, what: String, f: (String) -> Value): Value = try {
         f(s)
     } catch (e: IllegalArgumentException) {
-        issue("string is not a valid $what: ${e.message}")
+        issue("string is not a valid $what: ${shown { e.message ?: "" }}")
         StringValue(s)
     }
 
@@ -202,7 +257,7 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
         kind == TypeKind.NullType && v == NullValue -> v
         kind == TypeKind.BoolType && v is BoolValue -> v
         kind is TypeKind.IntType && v is IntValue -> {
-            if (v.value < kind.kind.lo || v.value > kind.kind.hi) issue("${v.value} is out of range for ${kind.kind.typeName}")
+            if (v.value < kind.kind.lo || v.value > kind.kind.hi) issue("${shown { v.value.toString() }} is out of range for ${kind.kind.typeName}")
             v
         }
         kind == TypeKind.FloatType && v is FloatValue -> v
@@ -229,11 +284,13 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
         kind == TypeKind.DurationType && v is StringValue -> lexical(v.value, "duration") { DurationValue(Scalars.parseDuration(it)) }
         kind is TypeKind.ListType && v is ListValue -> ListValue(elements(v.items, kind.element))
         kind is TypeKind.SetType && (v is SetValue || v is ListValue) -> {
-            val items = elements(if (v is SetValue) v.items else (v as ListValue).items, kind.element)
+            val source = if (v is SetValue) v.items else (v as ListValue).items
+            if (source.any { it.containsReferences() }) issue(REFERENCE_KEY)
+            val items = elements(source, kind.element)
             try {
                 SetValue(items)
             } catch (e: IllegalArgumentException) {
-                issue(e.message ?: "duplicate set element")
+                issue(shown { e.message ?: "duplicate set element" })
                 ListValue(items)
             }
         }
@@ -259,13 +316,14 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
     private fun uniqueKeys(entries: List<Pair<Value, Value>>): Value = try {
         MapValue(entries)
     } catch (e: IllegalArgumentException) {
-        issue(e.message ?: "duplicate map key")
+        issue(shown { e.message ?: "duplicate map key" })
         // An unresolved stand-in: the entries as a list of pairs, which the caller reports anyway.
         ListValue(entries.map { (k, x) -> TupleValue(listOf(k, x)) })
     }
 
     /** A map key, with its issues reported at the map's path. */
     private fun key(k: Value, kt: TypeRef): Value {
+        if (k.containsReferences()) issue(REFERENCE_KEY)
         val mark = issues.size
         val out = check(k, kt)
         for (i in mark until issues.size) {
@@ -276,8 +334,12 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
     }
 
     private fun elements(items: List<Value>, et: TypeRef): List<Value> {
-        val out = items.mapIndexed { i, x -> at(Segment.Index(i.toLong())) { check(x, et) } }
         val keys = schema.keyFieldsOf(et)
+        val out = items.mapIndexed { i, x -> at(if (pass.stable) stableSegment(x, keys) else Segment.Index(i.toLong())) { check(x, et) } }
+        // References in @key fields would change the element's identity at load time.
+        out.forEachIndexed { i, x ->
+            if (x is RecordValue && keys.any { x[it]?.containsReferences() == true }) at(Segment.Index(i.toLong())) { issue(REFERENCE_KEY) }
+        }
         if (keys.isNotEmpty()) {
             val seen = HashSet<List<Value?>>()
             out.forEachIndexed { i, x ->
@@ -337,8 +399,8 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
             is StringValue -> {
                 val d = vs.firstOrNull { it.name == v.value }
                 when {
-                    d == null -> issue("unknown variant ${Scalars.quote(v.value)}; expected one of $names")
-                    d.payload != null -> issue("variant ${v.value} requires a payload")
+                    d == null -> issue("unknown variant ${shown { Scalars.quote(v.value) }}; expected one of $names")
+                    d.payload != null -> issue("variant ${shown { v.value }} requires a payload")
                     else -> return VariantValue(v.value)
                 }
                 v
@@ -348,17 +410,17 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
                 val p = v.payload
                 when {
                     d == null -> {
-                        issue("unknown variant ${Scalars.quote(v.tag)}; expected one of $names")
+                        issue("unknown variant ${shown { Scalars.quote(v.tag) }}; expected one of $names")
                         v
                     }
                     d.payload == null && p == null -> v
                     d.payload != null && p != null -> VariantValue(v.tag, at(Segment.Field(v.tag)) { check(p, d.payload) })
                     d.payload == null -> {
-                        issue("variant ${v.tag} takes no payload")
+                        issue("variant ${shown { v.tag }} takes no payload")
                         v
                     }
                     else -> {
-                        issue("variant ${v.tag} requires a payload")
+                        issue("variant ${shown { v.tag }} requires a payload")
                         v
                     }
                 }
@@ -375,12 +437,13 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
             if (Numbers.isNumber(v)) {
                 val loOk = lo == null || (Numbers.compare(lo, v) ?: 1) <= 0
                 val hiOk = hi == null || (Numbers.compare(v, hi) ?: 1) <= 0
-                if (!loOk || !hiOk) issue("${numText(v)} is outside @range(${lo?.let(::numText) ?: ""}..${hi?.let(::numText) ?: ""})")
+                if (!loOk || !hiOk) issue("${shown { numText(v) }} is outside @range(${lo?.let(::numText) ?: ""}..${hi?.let(::numText) ?: ""})")
             }
         }
         val p = c.pattern
         if (p != null && v is StringValue && !p.matches(v.value)) {
-            issue(if (alias != null) "${Scalars.quote(v.value)} is not a $alias" else "${Scalars.quote(v.value)} does not match @pattern(${Scalars.quote(p.source)})")
+            val q = shown { Scalars.quote(v.value) }
+            issue(if (alias != null) "$q is not a $alias" else "$q does not match @pattern(${Scalars.quote(p.source)})")
         }
         c.len?.let { (lo, hi) ->
             val len: Long? = when (v) {
@@ -401,6 +464,15 @@ internal class Resolver(private val schema: Schema, private val pass: Pass) {
 
     private companion object {
         const val MAX_DEPTH = 384
+        const val SEALED_UNCLASSIFIED = "sealed value in a position whose type is not classified"
+        const val FILE_UNCLASSIFIED = "@file reference in a position whose type is not classified; use @env, or mark the field @secret"
+        const val REFERENCE_KEY = "@file and @env references cannot be map keys, set elements or @key fields"
+
+        /** An element's stable path segment: `[k=value]` by its single `@key` field, else `[*]`. */
+        fun stableSegment(v: Value, keys: List<String>): Segment {
+            val kv = (v as? RecordValue)?.get(keys.singleOrNull() ?: return Segment.All) ?: return Segment.All
+            return Segment.Match(keys.single(), kv)
+        }
         val TWO_53: BigInteger = BigInteger.ONE.shiftLeft(53)
         val TWO: BigInteger = BigInteger.valueOf(2)
         val FIVE: BigInteger = BigInteger.valueOf(5)

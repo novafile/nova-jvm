@@ -109,7 +109,7 @@ internal class SchemaParser(private val src: String) {
             if (head.open || head.rules.isNotEmpty()) throw IllegalArgumentException("@open and record rules apply to records, not enums")
             val vs = ArrayList<VariantDef>()
             for (alt in splitTop(rest.substring(eq + 1), '|')) pushVariant(vs, parseVariant(alt.trim()))
-            pushDef(start, head.name, Def.Enum(vs))
+            pushDef(start, head.name, Def.Enum(vs, head.classification))
             return start + 1
         }
         if (!rest.endsWith(":")) throw IllegalArgumentException("expected `enum Name:` or `enum Name = a | b`")
@@ -132,7 +132,7 @@ internal class SchemaParser(private val src: String) {
             i++
         }
         if (vs.isEmpty()) fail(i - 1, "enum ${head.name} has no variants")
-        pushDef(start, head.name, Def.Enum(vs))
+        pushDef(start, head.name, Def.Enum(vs, head.classification))
         return i
     }
 
@@ -160,7 +160,7 @@ internal class SchemaParser(private val src: String) {
             }
             i++
         }
-        val record = Def.Record(fields, head.open, head.rules)
+        val record = Def.Record(fields, head.open, head.rules, head.classification)
         try {
             checkRules(head.name, record)
         } catch (e: IllegalArgumentException) {
@@ -170,7 +170,7 @@ internal class SchemaParser(private val src: String) {
         return i
     }
 
-    private class DefHead(val name: String, val open: Boolean, val rules: List<RecordRule>)
+    private class DefHead(val name: String, val open: Boolean, val rules: List<RecordRule>, val classification: Classification?)
 
     private fun defHead(text: String): DefHead {
         val head = text.trim()
@@ -178,6 +178,7 @@ internal class SchemaParser(private val src: String) {
         val name = head.substring(0, end)
         require(name.isNotEmpty()) { "expected a definition name" }
         var open = false
+        var classification: Classification? = null
         val rules = ArrayList<RecordRule>()
         var rest = head.substring(end).trimStart()
         while (rest.isNotEmpty()) {
@@ -194,13 +195,17 @@ internal class SchemaParser(private val src: String) {
             }
             when {
                 word == "open" && arg == null && !open -> open = true
+                Classification.of(word) != null && arg == null -> {
+                    require(classification == null) { "a definition has at most one class" }
+                    classification = Classification.of(word)
+                }
                 RuleKind.of(word) != null && arg != null -> rules.add(RecordRule(RuleKind.of(word)!!, arg.split(',').map { it.trim() }))
                 else -> throw IllegalArgumentException("unexpected @$word after definition name $name")
             }
             require(after.isEmpty() || after[0].isWhitespace()) { "unexpected \"$after\" after @$word" }
             rest = after.trimStart()
         }
-        return DefHead(name, open, rules)
+        return DefHead(name, open, rules, classification)
     }
 
     private fun checkRules(name: String, r: Def.Record) {
@@ -401,7 +406,7 @@ internal class SchemaParser(private val src: String) {
         /** Qualify named types inside an imported definition with `alias.`. */
         fun qualify(d: Def, alias: String): Def = when (d) {
             is Def.Alias -> Def.Alias(qualify(d.type, alias))
-            is Def.Enum -> Def.Enum(d.variants.map { it.copy(payload = it.payload?.let { p -> qualify(p, alias) }) })
+            is Def.Enum -> d.copy(variants = d.variants.map { it.copy(payload = it.payload?.let { p -> qualify(p, alias) }) })
             is Def.Record -> d.copy(fields = d.fields.map { it.copy(type = qualify(it.type, alias)) })
         }
 
@@ -592,6 +597,11 @@ internal class TypeParser(private val s: String) {
                 "key", "id", "deprecated" -> {
                     fieldAttrs.add(name to arg)
                     t
+                }
+                "personal", "secret" -> {
+                    require(arg.isEmpty()) { "@$name takes no argument" }
+                    t.constraints.classification?.let { throw IllegalArgumentException("@$name: the type already has @${it.className}; a type has at most one class") }
+                    t.copy(constraints = t.constraints.copy(classification = Classification.of(name)))
                 }
                 else -> throw IllegalArgumentException("unknown attribute @$name")
             }

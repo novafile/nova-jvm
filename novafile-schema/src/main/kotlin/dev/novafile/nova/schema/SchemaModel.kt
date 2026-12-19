@@ -2,6 +2,7 @@ package dev.novafile.nova.schema
 
 import dev.novafile.nova.DecimalValue
 import dev.novafile.nova.IntValue
+import dev.novafile.nova.NovaPath
 import dev.novafile.nova.NovaText
 import dev.novafile.nova.RationalValue
 import dev.novafile.nova.Scalars
@@ -76,13 +77,38 @@ enum class LenUnit {
     }
 }
 
-/** `@range`, `@len` and `@pattern` (§6.1). Bounds of `@range` are exact numbers (int, decimal or rational). */
+/**
+ * The class of a value (proposal 0009): `@personal` data about people, or a `@secret` such as a password or key.
+ * Classified values are redacted by tools and sealed (proposal 0012); `@secret` is the stronger class.
+ */
+enum class Classification {
+    PERSONAL,
+    SECRET,
+    ;
+
+    /** The attribute name, `personal` or `secret`. */
+    val className: String get() = name.lowercase()
+
+    companion object {
+        fun of(name: String) = entries.firstOrNull { it.className == name }
+
+        /** The stronger of [a] and [b]. */
+        internal fun max(a: Classification?, b: Classification?): Classification? = if (a == null || (b != null && b > a)) b else a
+    }
+}
+
+/**
+ * `@range`, `@len` and `@pattern` (§6.1), and the type's class (proposal 0009). Bounds of `@range` are exact
+ * numbers (int, decimal or rational).
+ */
 data class Constraints(
     val range: Pair<Value?, Value?>? = null,
     val len: Pair<Long?, Long?>? = null,
     val lenUnit: LenUnit = LenUnit.SCALARS,
     val pattern: IRegexp? = null,
+    val classification: Classification? = null,
 ) {
+    /** Whether no value constraint is set; the class is not one. */
     val isEmpty get() = range == null && len == null && pattern == null
 }
 
@@ -127,16 +153,36 @@ data class RecordRule(val kind: RuleKind, val fields: List<String>) {
 
 /** A definition: `record`, `enum` or `type` alias. */
 sealed interface Def {
-    data class Record(val fields: List<FieldDef>, val open: Boolean = false, val rules: List<RecordRule> = emptyList()) : Def {
+    data class Record(
+        val fields: List<FieldDef>,
+        val open: Boolean = false,
+        val rules: List<RecordRule> = emptyList(),
+        /** The class of every value of this record (proposal 0009): `record R @secret:`. */
+        val classification: Classification? = null,
+    ) : Def {
         fun field(name: String) = fields.firstOrNull { it.name == name }
         val keyFields: List<String> get() = fields.filter { it.key }.map { it.name }
     }
 
-    data class Enum(val variants: List<VariantDef>) : Def
+    data class Enum(
+        val variants: List<VariantDef>,
+        /** The class of every value of this enum (proposal 0009): `enum E @personal:`. */
+        val classification: Classification? = null,
+    ) : Def
     data class Alias(val type: TypeRef) : Def
 }
 
 data class VariantDef(val name: String, val payload: TypeRef? = null, val id: Int? = null)
+
+/** A classified value (proposal 0009): where it is, and its class. A mark may lie below another; the outer class then applies too. */
+data class ClassMark(val path: NovaPath, val classification: Classification)
+
+/**
+ * A classified value of a stored document: its [path] in the value, its [stable] path, which names list and set
+ * elements by their single `@key` field (`[id=api]`) or as `[*]` and so survives inserts and reorders, and its class.
+ * Sealed values are bound to their stable path (proposal 0012).
+ */
+data class StablePlace(val path: NovaPath, val stable: NovaPath, val classification: Classification)
 
 /** A parsed schema (§6). Definitions keep their written order; imported ones are qualified `alias.Name`. */
 class Schema internal constructor(
@@ -165,6 +211,111 @@ class Schema internal constructor(
             }
         }
         return cur to null
+    }
+
+    /** The class of definition [name], from its head (`record R @secret:`). */
+    internal fun defClass(name: String): Classification? = when (val d = def(name)) {
+        is Def.Record -> d.classification
+        is Def.Enum -> d.classification
+        else -> null
+    }
+
+    /**
+     * The class a value resolved against [t] gets before any enclosing value counts: the classes on [t] and on each
+     * alias of its chain, and the class of the record or enum the chain ends at. Union members count only when the
+     * value resolves through them.
+     */
+    internal fun nodeClass(t: TypeRef): Classification? = aliasChain(t).fold(null as Classification?) { acc, link ->
+        val def = (link.kind as? TypeKind.NamedType)?.let { defClass(it.name) }
+        Classification.max(acc, Classification.max(link.constraints.classification, def))
+    }
+
+    /** The strongest class [t] can give a value, through aliases and union members. */
+    internal fun typeClass(t: TypeRef): Classification? {
+        val seen = HashSet<String>()
+        val todo = arrayListOf(t)
+        var c: Classification? = null
+        while (todo.isNotEmpty()) {
+            val cur = todo.removeAt(todo.size - 1)
+            c = Classification.max(c, cur.constraints.classification)
+            when (val k = cur.kind) {
+                is TypeKind.UnionType -> todo.addAll(k.members)
+                is TypeKind.NamedType -> if (seen.add(k.name)) {
+                    c = Classification.max(c, defClass(k.name))
+                    (def(k.name) as? Def.Alias)?.let { todo.add(it.type) }
+                }
+                else -> {}
+            }
+        }
+        return c
+    }
+
+    /** Whether any type or definition of this schema, imported ones included, has a class. */
+    fun hasClasses(): Boolean {
+        fun any(t: TypeRef): Boolean = t.constraints.classification != null || when (val k = t.kind) {
+            is TypeKind.ListType -> any(k.element)
+            is TypeKind.SetType -> any(k.element)
+            is TypeKind.MapType -> any(k.key) || any(k.value)
+            is TypeKind.TupleType -> k.items.any(::any)
+            is TypeKind.UnionType -> k.members.any(::any)
+            else -> false
+        }
+        return root?.let(::any) == true || (defs + imported).values.any { d ->
+            when (d) {
+                is Def.Record -> d.classification != null || d.fields.any { any(it.type) }
+                is Def.Enum -> d.classification != null || d.variants.any { v -> v.payload?.let(::any) == true }
+                is Def.Alias -> any(d.type)
+            }
+        }
+    }
+
+    /**
+     * The declared type at a concrete path below the root type (fields and indices), or null. Below a union, the
+     * first member the segment fits is followed.
+     */
+    fun typeAt(path: NovaPath): TypeRef? {
+        var cur = root ?: return null
+        for (seg in path.segments) cur = step(cur, seg, HashSet()) ?: return null
+        return cur
+    }
+
+    private fun step(t: TypeRef, seg: dev.novafile.nova.Segment, seen: MutableSet<String>): TypeRef? {
+        (t.kind as? TypeKind.NamedType)?.let { if (!seen.add(it.name)) return null }
+        val (rt, d) = deref(t)
+        val k = rt.kind
+        return when {
+            seg is dev.novafile.nova.Segment.Field && d is Def.Record -> d.field(seg.name)?.type
+            k is TypeKind.UnionType -> k.members.firstNotNullOfOrNull { step(it, seg, seen) }
+            (seg is dev.novafile.nova.Segment.Field || seg is dev.novafile.nova.Segment.Key) && k is TypeKind.MapType -> k.value
+            k is TypeKind.ListType && seg !is dev.novafile.nova.Segment.Field -> k.element
+            k is TypeKind.SetType && seg !is dev.novafile.nova.Segment.Field -> k.element
+            seg is dev.novafile.nova.Segment.Index && k is TypeKind.TupleType -> k.items.getOrNull(seg.index.toInt())
+            k == TypeKind.AnyType -> TypeRef(TypeKind.AnyType)
+            else -> null
+        }
+    }
+
+    /**
+     * Resolve [value] like [resolve] and return its classified values too (proposal 0009): the path of every value a
+     * `@personal` or `@secret` type classifies. Throws [SchemaViolationException].
+     */
+    fun classify(value: Value): Pair<Value, List<ClassMark>> = classified(value, Resolver.Pass.RESOLVE).let { (v, m) -> v to m }
+
+    /** The classified paths of the stored [value] in its own coordinates, nothing converted. Throws [SchemaViolationException]. */
+    fun classifySource(value: Value): List<ClassMark> = classified(value, Resolver.Pass.VALIDATE).second
+
+    /** The classified values of the stored [value] with their stable paths (see [StablePlace]). Throws [SchemaViolationException]. */
+    fun classifyStable(value: Value): List<StablePlace> {
+        val source = classifySource(value)
+        val stable = classified(value, Resolver.Pass.STABLE).second
+        check(source.size == stable.size) { "both passes walk the value in the same order" }
+        return source.zip(stable) { a, b -> StablePlace(a.path, b.path, a.classification) }
+    }
+
+    private fun classified(value: Value, pass: Resolver.Pass): Pair<Value, List<ClassMark>> {
+        val (out, issues, marks) = Resolver(this, pass).runClassified(value, target(null))
+        if (issues.isNotEmpty()) throw SchemaViolationException(issues)
+        return out to marks
     }
 
     /** [t] and the alias targets it passes through, in order. */
