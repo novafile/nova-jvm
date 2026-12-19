@@ -23,13 +23,16 @@ class ConformanceTest {
         return File(root, dir).listFiles { f -> f.name.endsWith(ext) }!!.sortedBy { it.name }
     }
 
+    /** Text cases of the specification and of the proposals that add literals: sealed values (0012), references (0013). */
+    private fun textCases(kind: String) = listOf("text", "sealed/text", "references/text").flatMap { d -> cases("$d/$kind", ".nova").map { "$d/${it.name}" to it } }
+
     private fun expect(f: File) = json.readTree(File(f.parentFile, f.name.substringBeforeLast('.') + ".expect.json"))
 
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 
     @TestFactory
-    fun textValid() = cases("text/valid", ".nova").map { f ->
-        DynamicTest.dynamicTest(f.name) {
+    fun textValid() = textCases("valid").map { (name, f) ->
+        DynamicTest.dynamicTest(name) {
             val e = expect(f)
             val v = NovaText.parse(f.readText())
             assertEquals(e["revision"].asString(), v.revision(), "revision")
@@ -45,8 +48,14 @@ class ConformanceTest {
     }
 
     @TestFactory
-    fun textInvalid() = cases("text/invalid", ".nova").map { f ->
-        DynamicTest.dynamicTest(f.name) { assertThrows<NovaException> { NovaText.parse(f.readText()) } }
+    fun textInvalid() = textCases("invalid").map { (name, f) ->
+        DynamicTest.dynamicTest(name) {
+            val e = assertThrows<NovaException> { NovaText.parse(f.readText()) }
+            // Where the case names its message, so does the error: a reserved tag, a bad reference.
+            expect(f)["message"]?.asString()?.takeIf { name.startsWith("sealed/") || name.startsWith("references/") }?.let { m ->
+                assert(e.message!!.contains(m.substringBefore(": Invalid symbol"))) { "${e.message} does not say $m" }
+            }
+        }
     }
 
     @TestFactory

@@ -19,7 +19,7 @@ internal class TextParser(private val src: String, start: Int = 0) {
         const val MAX_DEPTH = 128
         const val EOF = -1
         const val FLOW_DELIMS = ",[]{}()\""
-        val DATA_DIRECTIVES = setOf("nova", "schema", "revision", "scope", "envelope", "mode", "compat")
+        val DATA_DIRECTIVES = setOf("nova", "schema", "revision", "scope", "envelope", "mode", "compat", "seal")
     }
 
     // ------------------------------------------------------------------
@@ -468,6 +468,8 @@ internal class TextParser(private val src: String, start: Int = 0) {
         pos++
         val tagPos = pos
         val tag = if (peek() == '"'.code) quoted() else ident()
+        // Only the literals write reserved tags: `@sealed("…")`, never `!"@sealed"(…)`.
+        if (tag.startsWith("@")) fail(VariantValue.reservedTag(tag), tagPos)
         var payload: Value? = null
         if (peek() == '('.code) {
             pos++

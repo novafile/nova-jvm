@@ -132,6 +132,10 @@ object NovaText {
                 }
                 o.append('}')
             }
+            is VariantValue if v.tag.startsWith("@") -> {
+                val arg = (v.payload as? StringValue)?.value ?: java.util.Base64.getEncoder().encodeToString((v.payload as BytesValue).value)
+                o.append(v.tag).append('(').append(Scalars.quote(arg)).append(')')
+            }
             is VariantValue -> {
                 o.append('!').append(Scalars.keyText(v.tag))
                 v.payload?.let {
