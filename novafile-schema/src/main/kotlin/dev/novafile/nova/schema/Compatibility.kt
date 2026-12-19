@@ -114,8 +114,12 @@ object Compatibility {
     private fun bodyText(s: Schema) = s.canonicalText().lines().filterNot { it.startsWith("@schema ") }.joinToString("\n")
 
     private fun defChanges(s: Pair<Schema, Schema>, name: String, od: Def, nd: Def, push: (Boolean, String, String) -> Unit) {
+        classChange(push, name, s.first.defClass(name), s.second.defClass(name))
         when {
-            od is Def.Alias && nd is Def.Alias -> if (!widens(s, od.type, nd.type, 0)) push(true, name, "type ${od.type} narrowed or changed to ${nd.type}")
+            od is Def.Alias && nd is Def.Alias -> {
+                if (!widens(s, od.type, nd.type, 0)) push(true, name, "type ${od.type} narrowed or changed to ${nd.type}")
+                typeClassChanges(s, name, od.type, nd.type, push)
+            }
             od is Def.Enum && nd is Def.Enum -> enumChanges(s, name, od.variants, nd.variants, push)
             od is Def.Record && nd is Def.Record -> recordChanges(s, name, od, nd, push)
             else -> push(true, name, "definition kind changed")
@@ -133,6 +137,7 @@ object Compatibility {
             }
             if (g.name != f.name) push(true, at, "renamed to ${g.name} (same @id; compatible for positional/binary encodings only)")
             if (!widens(s, f.type, g.type, 0)) push(true, at, "type ${f.type} changed incompatibly to ${g.type}")
+            typeClassChanges(s, at, f.type, g.type, push)
             if (f.id != null && g.id != f.id) push(true, at, "@id ${g.id?.let { "changed to $it" } ?: "removed"} (Protobuf uses it as the field number)")
             if ((f.optional || f.default != null) && !g.optional && g.default == null) push(true, at, "field may no longer be absent (optional or default removed)")
             if (f.key != g.key) push(g.key, at, if (g.key) "@key added" else "@key removed")
@@ -176,7 +181,11 @@ object Compatibility {
             }
             val op = v.payload
             val np = b[j].payload
-            if (!((op == null && np == null) || (op != null && np != null && widens(s, op, np, 0)))) push(true, at, "variant payload changed incompatibly")
+            when {
+                op == null && np == null -> {}
+                op != null && np != null && widens(s, op, np, 0) -> typeClassChanges(s, at, op, np, push)
+                else -> push(true, at, "variant payload changed incompatibly")
+            }
         }
         b.forEachIndexed { j, w ->
             if (a.any { it.name == w.name }) return@forEachIndexed
@@ -190,6 +199,34 @@ object Compatibility {
             }
         }
     }
+
+    /** A change of class at [at] (proposal 0009): raising it is compatible, declassifying is breaking. */
+    private fun classChange(push: (Boolean, String, String) -> Unit, at: String, old: Classification?, new: Classification?) {
+        fun name(c: Classification?) = c?.let { "@${it.className}" } ?: "no class"
+        val o = old?.ordinal ?: -1
+        val n = new?.ordinal ?: -1
+        when {
+            o < n -> push(false, at, "class raised from ${name(old)} to ${name(new)}")
+            o > n -> push(true, at, "declassified from ${name(old)} to ${name(new)}")
+        }
+    }
+
+    /** Class changes between types [a] (old) and [b] (new), at the top level and in matching type arguments. */
+    private fun typeClassChanges(s: Pair<Schema, Schema>, at: String, a: TypeRef, b: TypeRef, push: (Boolean, String, String) -> Unit) {
+        classChange(push, at, s.first.typeClass(a), s.second.typeClass(b))
+        val ak = a.kind
+        val bk = b.kind
+        val pairs: List<Pair<TypeRef, TypeRef>> = when {
+            (ak is TypeKind.ListType || ak is TypeKind.SetType) && (bk is TypeKind.ListType || bk is TypeKind.SetType) -> listOf(element(ak) to element(bk))
+            ak is TypeKind.MapType && bk is TypeKind.MapType -> listOf(ak.key to bk.key, ak.value to bk.value)
+            ak is TypeKind.TupleType && bk is TypeKind.TupleType -> ak.items.zip(bk.items)
+            ak is TypeKind.UnionType && bk is TypeKind.UnionType -> ak.members.zip(bk.members)
+            else -> emptyList()
+        }
+        for ((x, y) in pairs) typeClassChanges(s, "$at (in $a)", x, y, push)
+    }
+
+    private fun element(k: TypeKind) = if (k is TypeKind.ListType) k.element else (k as TypeKind.SetType).element
 
     /** Whether every value of [old] resolves under [new], through the member at the same union position (§6.5). */
     private fun widens(s: Pair<Schema, Schema>, old: TypeRef, new: TypeRef, depth: Int): Boolean {

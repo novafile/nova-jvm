@@ -17,6 +17,18 @@ sealed interface Value {
 
     /** The revision (§2.13): `sha256:` and the hex SHA-256 of the canonical encoding. */
     fun revision(): String = NovaBinary.revision(this)
+
+    /** The ciphertext if this is a sealed value, `@sealed("…")` (proposal 0012); the array is not copied. */
+    fun asSealed(): ByteArray? = ((this as? VariantValue)?.takeIf { it.tag == VariantValue.SEALED_TAG }?.payload as? BytesValue)?.value
+
+    /** The reference if this is `@file("…")` or `@env("…")` (proposal 0013). */
+    fun asReference(): Reference? = Reference.of(this)
+
+    /** Whether this value or a value inside it is sealed. */
+    fun containsSealed(): Boolean = any(this) { it.asSealed() != null }
+
+    /** Whether this value or a value inside it is an `@file` or `@env` reference. */
+    fun containsReferences(): Boolean = any(this) { it.asReference() != null }
 }
 
 /** `null`. */
@@ -175,19 +187,56 @@ class MapValue(val entries: List<Pair<Value, Value>>) : Value {
     override fun toString() = "MapValue($entries)"
 }
 
-/** A tag and an optional payload: `!active`, `!failed("disk full")`, `!"at start"(x)`. */
+/**
+ * A tag and an optional payload: `!active`, `!failed("disk full")`, `!"at start"(x)`.
+ *
+ * Tags starting with `@` are reserved (§2.11). Only the literals of stored data have one: a sealed value
+ * `@sealed("…")` with a [BytesValue] payload (proposal 0012) and the references `@file("…")` and `@env("…")`
+ * with a [StringValue] payload (proposal 0013). [sealed] and [Reference.toValue] build them.
+ */
 data class VariantValue(val tag: String, val payload: Value? = null) : Value {
     init {
         require(tag.isNotEmpty()) { "variant tag is empty" }
-        require(!tag.startsWith("@")) { "variant tag ${Scalars.quote(tag)} starts with `@`, which is reserved for implementation markers such as @redacted" }
+        require(!tag.startsWith("@") || isLiteral(tag, payload)) { reservedTag(tag) }
         checkScalarValues(tag)
     }
 
     companion object {
+        /** The tag of a sealed value (proposal 0012). */
+        const val SEALED_TAG = "@sealed"
+
+        /** The tag of a file reference (proposal 0013). */
+        const val FILE_TAG = "@file"
+
+        /** The tag of an environment reference (proposal 0013). */
+        const val ENV_TAG = "@env"
+
+        /** A sealed value holding [ciphertext]. */
+        @JvmStatic
+        fun sealed(ciphertext: ByteArray) = VariantValue(SEALED_TAG, BytesValue(ciphertext))
+
+        /** Whether `@`-tag [tag] with [payload] is one of the literals stored data may hold. */
+        private fun isLiteral(tag: String, payload: Value?) =
+            (tag == SEALED_TAG && payload is BytesValue) || ((tag == FILE_TAG || tag == ENV_TAG) && payload is StringValue)
+
+        internal fun reservedTag(tag: String) =
+            "variant tag ${Scalars.quote(tag)} starts with `@`, which is reserved for implementation markers such as @redacted"
+
         /** Whether [tag] is a valid variant tag: non-empty and not starting with `@` (§2.11). */
         @JvmStatic
         fun isValidTag(tag: String) = tag.isNotEmpty() && !tag.startsWith("@")
     }
+}
+
+/** Whether [v] or a value inside it satisfies [p]. */
+private fun any(v: Value, p: (Value) -> Boolean): Boolean = p(v) || when (v) {
+    is ListValue -> v.items.any { any(it, p) }
+    is TupleValue -> v.items.any { any(it, p) }
+    is SetValue -> v.items.any { any(it, p) }
+    is MapValue -> v.entries.any { (k, x) -> any(k, p) || any(x, p) }
+    is RecordValue -> v.fields.values.any { any(it, p) }
+    is VariantValue -> v.payload?.let { any(it, p) } ?: false
+    else -> false
 }
 
 /** A value compared by its canonical encoding; used for duplicate checks. */

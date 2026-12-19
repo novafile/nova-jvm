@@ -104,6 +104,9 @@ object Scalars {
         "decimal" -> parseDecimal(arg)
         "rational" -> RationalValue(Rational.parse(arg))
         "bytes" -> BytesValue(parseBase64(arg))
+        "sealed" -> VariantValue.sealed(parseBase64(arg, "@sealed"))
+        "file" -> Reference.File(arg).let { r -> r.problem()?.let { throw IllegalArgumentException(it) } ?: r.toValue() }
+        "env" -> Reference.Env(arg).let { r -> r.problem()?.let { throw IllegalArgumentException(it) } ?: r.toValue() }
         "float" -> FloatValue(
             when (arg) {
                 "nan" -> Double.NaN
@@ -120,8 +123,9 @@ object Scalars {
 
     /** Standard base64 with padding (RFC 4648 §4). */
     @JvmStatic
-    fun parseBase64(s: String): ByteArray {
-        require(BASE64.matches(s)) { "invalid base64 in @bytes" }
+    @JvmOverloads
+    fun parseBase64(s: String, literal: String = "@bytes"): ByteArray {
+        require(BASE64.matches(s)) { "invalid base64 in $literal" }
         val bytes = Base64.getDecoder().decode(s)
         // Reject non-zero unused bits, so every byte string has one spelling.
         require(Base64.getEncoder().encodeToString(bytes) == s) { "invalid base64 in @bytes: non-canonical padding bits" }

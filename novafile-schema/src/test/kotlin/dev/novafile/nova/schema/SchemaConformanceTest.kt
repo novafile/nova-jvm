@@ -19,7 +19,10 @@ class SchemaConformanceTest {
     @TestFactory
     fun schemas(): List<DynamicContainer> {
         assumeTrue(root != null, "conformance suite not found; set NOVA_CONFORMANCE")
-        return File(root, "schema").listFiles()!!.filter { it.isDirectory }.sortedBy { it.name }.map { dir ->
+        // The proposals for sealed values (0012) and references (0013) each add one schema with its cases.
+        val dirs = File(root, "schema").listFiles()!!.filter { it.isDirectory }.sortedBy { it.name } +
+            listOf("sealed/schema", "references/schema").map { File(root, it) }.filter { it.isDirectory }
+        return dirs.map { dir ->
             val schema by lazy { Schema.parse(File(dir, "schema.novs").readText()) }
             val tests = listOf("valid", "invalid", "partial-valid", "partial-invalid").flatMap { kind ->
                 (File(dir, kind).listFiles { f -> f.name.endsWith(".nova") } ?: emptyArray()).sortedBy { it.name }.map { f ->
@@ -45,7 +48,7 @@ class SchemaConformanceTest {
                     }
                 }
             }
-            DynamicContainer.dynamicContainer(dir.name, tests)
+            DynamicContainer.dynamicContainer(dir.relativeTo(root!!).path, tests)
         }
     }
 }

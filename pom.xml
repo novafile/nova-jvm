@@ -48,6 +48,7 @@
   <modules>
     <module>novafile-core</module>
     <module>novafile-schema</module>
+    <module>novafile-seal</module>
     <module>novafile-jackson</module>
     <module>novafile-spring-boot-starter</module>
   </modules>
@@ -78,6 +79,11 @@
       <dependency>
         <groupId>dev.novafile</groupId>
         <artifactId>novafile-schema</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.novafile</groupId>
+        <artifactId>novafile-seal</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

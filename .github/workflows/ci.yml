@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 env:
-  NVF_VERSION: v0.8.1
-  NVF_SHA256: 307ca846f855cdb095c5b6db54598d04b7998922558b54e6363a04a3cffe8a10
+  NVF_VERSION: v0.8.4
+  NVF_SHA256: 9c34eeb6c284c45bc90df08e4c1ebbfa054b849ae384683fe14f26ad4c029bd5
 
 jobs:
   test:

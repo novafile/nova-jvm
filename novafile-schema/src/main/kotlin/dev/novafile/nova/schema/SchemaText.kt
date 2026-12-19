@@ -40,6 +40,7 @@ internal object SchemaText {
             sb.append(')')
         }
         c.pattern?.let { sb.append(" @pattern(").append(Scalars.quote(it.source)).append(')') }
+        c.classification?.let { sb.append(" @").append(it.className) }
         return sb.toString()
     }
 
@@ -53,7 +54,9 @@ internal object SchemaText {
             when (def) {
                 is Def.Alias -> sb.append("type ").append(name).append(" = ").append(type(def.type)).append('\n')
                 is Def.Enum -> {
-                    sb.append("enum ").append(name).append(":\n")
+                    sb.append("enum ").append(name)
+                    def.classification?.let { sb.append(" @").append(it.className) }
+                    sb.append(":\n")
                     for (v in def.variants) {
                         sb.append("  ").append(Scalars.keyText(v.name))
                         v.payload?.let { sb.append('(').append(type(it)).append(')') }
@@ -65,6 +68,7 @@ internal object SchemaText {
                     sb.append("record ").append(name)
                     if (def.open) sb.append(" @open")
                     def.rules.forEach { sb.append(' ').append(it) }
+                    def.classification?.let { sb.append(" @").append(it.className) }
                     sb.append(":\n")
                     for (f in def.fields) {
                         sb.append("  ").append(Scalars.keyText(f.name)).append(if (f.optional) "?" else "").append(": ").append(type(f.type))

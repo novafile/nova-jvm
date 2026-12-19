@@ -5,7 +5,8 @@ Kotlin and Java support for **NOVA** (Notation for Objects, Values & Agents): th
 | Module | Contents |
 | --- | --- |
 | `novafile-core` | Value model (§2), text reader and `human`/`compact`/`canonical` writers (§4), binary encoding, canonical encoding and revisions (§5.1–5.3), frames (§5.4), paths, queries and conditional patches (§7), NOVA Lines and binary record streams (proposal 0002). Depends only on the Kotlin standard library. |
-| `novafile-schema` | Schemas (§6): the `.novs` language, schema-directed resolution and validation with issue paths, partial validation, fingerprints, compatibility and SemVer release checks, the bundled `novafile.dev/std` library. `@pattern` runs on RE2J, in linear time. |
+| `novafile-schema` | Schemas (§6): the `.novs` language, schema-directed resolution and validation with issue paths, partial validation, fingerprints, compatibility and SemVer release checks, the bundled `novafile.dev/std` library. `@pattern` runs on RE2J, in linear time. `@secret` and `@personal` classes (proposal 0009) with classification paths. |
+| `novafile-seal` | Sealed values (proposal 0012) and `@file`/`@env` references (proposal 0013): seal, unseal and edit classified values with age (post-quantum and X25519), passphrase (Argon2id) and pre-shared keys, and fetch references at load time. On Bouncy Castle. |
 | `novafile-jackson` | `NovaMapper` and `NovaModule`: bind Java and Kotlin objects to NOVA text and frames with Jackson 3. |
 | `novafile-spring-boot-starter` | Auto-configuration: a `NovaMapper` bean and HTTP message converters for Spring MVC. |
 
@@ -128,9 +129,36 @@ NovaLines.read(text, schema.positional())          // positional mode (§4.12) n
 
 `NovaLines.Reader` reads one line at a time, for input that arrives incrementally.
 
+## Sealed values and references
+
+Classified values can be stored encrypted in the document itself, so `grep`, commits and backups never see them in clear. The schema decides what is sealed: every `@secret` value, and `@personal` ones on request. Each value is encrypted under the document's data key, bound to the schema name and its path; the data key is wrapped for each recipient in `@seal` lines. Documents sealed by `nvf seal` open here, and the reverse.
+
+```kotlin
+val doc = Document.parse(text)
+val key = doc.key(listOf(AgeIdentity.parse(identityFileText)))        // or PassphraseKey(…), PskKey(id, bytes)
+val clear = Seal.unseal(doc.value, schema, key)                        // typed values: a sealed u16 comes back as an int
+val app = schema.resolve(clear)
+
+// Seal a new document for a recipient, or change one value and keep every other ciphertext.
+val (newKey, stanzas) = doc.keyOrNew(emptyList(), listOf(AgeRecipient.parse("age1pq1…")))
+val sealed = Seal.seal(doc.value, schema, newKey, personal = false)
+val next = doc.set(schema, key, NovaPath.parse("services[id=web].db_url"), StringValue("postgres://…"))
+File("doc.nova").writeText(doc.render(next, doc.stanzas))
+```
+
+`Seal.unseal` refuses a document that holds a clear value where it seals values: someone without the key may have written it. `@file("name")` and `@env("NAME")` references are fetched at load time, `@file` only under a directory the loader names (such as a mounted Kubernetes secret) and only for classified fields:
+
+```kotlin
+val sources = Sources(listOf(identity), secretsDir = Path.of("/var/run/secrets/app"), environment = System.getenv())
+val parsed = NovaText.parseDocument(text)
+val app = schema.resolve(sources.open(parsed.directives, parsed.value, schema))
+```
+
+Error messages never contain a secret or fetched text. `AgeIdentity.generate()` makes a post-quantum identity; `AgeRecipient.parseRecipients` reads a recipients file and refuses secret keys in it.
+
 ## Conformance
 
-`novafile-core` passes the `text/`, `binary/`, `query/` and `patch/` directories of the conformance suite, `novafile-schema` the `schema/`, `schema-versions/`, `lines/` and `streams/` directories, and every writer profile, the binary encoder and the NOVA Lines and stream writers are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags); both checks are skipped when absent.
+`novafile-core` passes the `text/`, `binary/`, `query/` and `patch/` directories of the conformance suite, `novafile-schema` the `schema/`, `schema-versions/`, `lines/` and `streams/` directories, `novafile-seal` the `sealed/` and `references/` directories, and every writer profile, the binary encoder and the NOVA Lines and stream writers are cross-checked against the reference CLI: their output is fed to `nvf hash` and must produce the same revision. Tests look for the suite in `$NOVA_CONFORMANCE` or in a `spec/` checkout next to this repository, and for `nvf` on the `PATH` (0.8.1 or newer, which reads quoted variant tags; 0.8.4 or newer to cross-check sealing in both directions, with throwaway keys); both checks are skipped when absent.
 
 ```sh
 ./mvnw verify
@@ -140,7 +168,7 @@ NovaLines.read(text, schema.positional())          // positional mode (§4.12) n
 
 - Templates (§9), positional documents outside streams (§4.12), `---` multi-document text streams (§4.11), schema catalogs (§6.9) and imports other than the bundled `std`, schemas as data (§6.8), diffs (§7.6, optional) and result envelopes (§8.2).
 - Record streams: the `tree:` root after `@end` is kept but not verified, and shared dictionaries (`SHARED_DICT`), `!index` and `!locator` frames are not handled.
-- Document-preserving editing: comments and spellings are not kept.
+- Document-preserving editing: comments and spellings are not kept. `Document.render` keeps the header (comments and directives before the body) but writes the body anew.
 - Maps with non-string keys written from Java come out as records with string keys, as Jackson writes them; NOVA maps read into Java become objects keyed by the key text, or `[key, value]` pairs when keys are not scalars.
 - On JDK 17 and 18, `Double.toString` is not always the shortest round-trip spelling, so canonical text of some floats can differ from the reference (the value is the same).
 
